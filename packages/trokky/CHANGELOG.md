@@ -1,5 +1,12 @@
 # @trokky/trokky
 
+## 3.6.4
+
+### Patch Changes
+
+- eccc43b: Collapsed items of an array of objects are no longer blank rows. Each row shows a thumbnail (the first image the item holds, fields declared as images first), a title and a subtitle. The title comes from the item's title, name, label or heading; then the item definition's own `title` or `titleTemplate`, as before; then a title one level down in its nested objects; and as a last resort "Item 2". The subtitle is the option title of the item's first filled choice field. A schema can pick the fields itself with `preview: { title, subtitle, media }` on the item, where each entry is a field path (`content.title`) or a list of paths tried in order.
+- cf58dd1: A field with a `conditional` rule is now validated only while the rule shows it, as in the Studio. Since 3.6.0 made `required` apply to every field type, the server rejected saves where such a field was hidden (for example the video of an image slide), and the editor had no way to fill it in. The server evaluates the rule against the field's raw sibling values exactly as the Studio does (operators, defaults, a boolean `hidden` taking precedence), at the top level, in nested objects and in array items. A value left in a hidden field is ignored, as the Studio ignores it. Nested fields declared in array form also keep their `conditional` and `hidden` keys when the schema loads; they used to be dropped.
+
 ## 3.6.3
 
 ### Patch Changes
