@@ -239,6 +239,13 @@ export function ObjectFieldComponent(props: ObjectFieldComponentProps) {
     const arrayItemPreview = (definition as any)._arrayItemPreview;
     const previewTitle = arrayItemPreview?.title;
     const previewSubtitle = arrayItemPreview?.subtitle;
+    const headerTitle = previewTitle || displayTitle || arrayItemPreview?.fallbackTitle;
+    const previewMediaRef: string | undefined = arrayItemPreview?.mediaRef;
+    const studioContext = props.studioContext as any;
+    const previewThumbnail = previewMediaRef
+      ? studioContext?.mediaUrlGenerator?.getMediaUrl?.(previewMediaRef, 'thumbnail')
+        ?? studioContext?.apiClient?.getMediaUrl?.(previewMediaRef, 'thumbnail')
+      : undefined;
 
     return (
       <div className={`flex items-center justify-between ${isCollapsed ? '' : 'mb-4'}`}>
@@ -258,16 +265,22 @@ export function ObjectFieldComponent(props: ObjectFieldComponentProps) {
               >
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
               </svg>
-              {/* Show preview title if available, otherwise show definition title */}
-              {previewTitle ? (
-                <span className="truncate">{previewTitle}</span>
-              ) : (
-                displayTitle
+              {previewThumbnail && (
+                <img
+                  key={previewThumbnail}
+                  src={previewThumbnail}
+                  alt=""
+                  loading="lazy"
+                  onError={(e) => { e.currentTarget.style.display = 'none'; }}
+                  className="w-9 h-9 mr-3 flex-shrink-0 rounded object-cover bg-gray-100 dark:bg-gray-700"
+                />
               )}
+              {/* Show preview title if available, otherwise show definition title */}
+              <span className="truncate">{headerTitle}</span>
             </button>
           ) : (
             <h3 className="text-sm font-medium text-gray-700 dark:text-gray-300">
-              {previewTitle || displayTitle}
+              {headerTitle}
             </h3>
           )}
 

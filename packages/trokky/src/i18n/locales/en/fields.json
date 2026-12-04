@@ -97,6 +97,7 @@
       "empty": "No items added yet",
       "items": "items",
       "item": "item",
+      "itemNumbered": "Item {{number}}",
       "itemCount": "{{count}} item",
       "itemCount_plural": "{{count}} items",
       "missingDefinition": "Array field missing 'of' definition",

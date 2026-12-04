@@ -97,6 +97,7 @@
       "empty": "Aucun élément ajouté",
       "items": "éléments",
       "item": "élément",
+      "itemNumbered": "Élément {{number}}",
       "itemCount": "{{count}} élément",
       "itemCount_plural": "{{count}} éléments",
       "missingDefinition": "Définition 'of' manquante pour le champ tableau",
