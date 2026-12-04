@@ -279,8 +279,11 @@ export function ArrayItemRow({
                 onChange={(newValue: any) => operations.update(index, newValue)}
                 definition={{
                   ...adjustedItemDefinition,
-                  // Pass preview info for ObjectField to display
-                  _arrayItemPreview: itemPreview.title ? itemPreview : undefined
+                  // Pass preview info for ObjectField to display; the numbered label is its
+                  // last resort, after the item definition's own title, so no row is blank
+                  _arrayItemPreview: itemDefinition.type === 'object'
+                    ? { ...itemPreview, fallbackTitle: t('types.array.itemNumbered', { number: index + 1 }) }
+                    : undefined
                 }}
                 hasError={itemHasError}
                 isDisabled={isDisabled}
