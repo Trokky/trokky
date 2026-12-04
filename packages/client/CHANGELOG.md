@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.6.4
+
+### Patch Changes
+
+- Updated dependencies [eccc43b]
+- Updated dependencies [cf58dd1]
+  - @trokky/trokky@3.6.4
+
 ## 3.6.3
 
 ### Patch Changes
