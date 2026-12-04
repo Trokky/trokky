@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import type {
+  ConditionalConfig,
   FieldRegistry,
   FieldType
 } from '../../types/index.js';
@@ -180,6 +181,10 @@ export interface FieldDefinition {
   allowSlashes?: boolean // Allow slashes in slugs (for hierarchical paths)
   prefix?: string // Slug prefix
   suffix?: string // Slug suffix
+
+  // Shown in the Studio only while this holds; the server validates the field only while shown
+  conditional?: ConditionalConfig
+  hidden?: boolean | ((values: Record<string, unknown>) => boolean)
 }
 
 // Schema field definition Zod schema
@@ -204,7 +209,7 @@ export const FieldDefinitionSchema: z.ZodSchema<any> = z.object({
       fields: z.any().optional(),
       to: z.any().optional(),
       of: z.any().optional()
-    }))
+    }).passthrough()) // Keep conditional, hidden and other field keys, as the Record form does
   ]).optional(), // For objects - support both Record and Array formats
   to: z.string().optional(), // For references
   collection: z.string().optional(), // For references

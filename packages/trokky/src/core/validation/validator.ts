@@ -58,10 +58,12 @@ export class DocumentValidator {
     const schemaShape: Record<string, z.ZodSchema> = {}
 
     for (const [fieldName, fieldDef] of Object.entries(fields)) {
-      schemaShape[fieldName] = withRequired(this.buildFieldSchema(fieldDef, allowMissingRequired), fieldDef, allowMissingRequired)
+      schemaShape[fieldName] = fieldDef.conditional
+        ? z.unknown()
+        : withRequired(this.buildFieldSchema(fieldDef, allowMissingRequired), fieldDef, allowMissingRequired)
     }
 
-    return z.object(schemaShape).passthrough()
+    return this.checkWhenVisible(z.object(schemaShape).passthrough(), Object.entries(fields), allowMissingRequired)
   }
 
   private buildFieldSchema(fieldDef: FieldDefinition, allowMissingRequired = false): z.ZodSchema {
@@ -120,10 +122,13 @@ export class DocumentValidator {
           ? (fieldDef.fields as Array<FieldDefinition & { name: string }>).map(({ name, ...def }) => [name, def as FieldDefinition])
           : (Object.entries(fieldDef.fields) as Array<[string, FieldDefinition]>)
         for (const [propName, propDef] of props) {
-          objectShape[propName] = withRequired(this.buildFieldSchema(propDef, allowMissingRequired), propDef, allowMissingRequired)
+          objectShape[propName] = propDef.conditional
+            ? z.unknown()
+            : withRequired(this.buildFieldSchema(propDef, allowMissingRequired), propDef, allowMissingRequired)
         }
         
-        return isOptional ? z.object(objectShape).nullable() : z.object(objectShape)
+        const objectSchema = this.checkWhenVisible(z.object(objectShape), props, allowMissingRequired)
+        return isOptional ? objectSchema.nullable() : objectSchema
 
       case 'reference': {
         const referenceValue = z.union([
@@ -178,6 +183,40 @@ export class DocumentValidator {
     }
   }
 
+  /**
+   * A field with a `conditional` rule is validated only while the rule shows it, as the Studio
+   * does: a hidden field is neither required nor checked, since the editor cannot see it to fix
+   * it. The rule is evaluated against the raw sibling values (undeclared keys such as `_type`
+   * included), before the object's own schema parses them.
+   */
+  private checkWhenVisible<T extends z.ZodTypeAny>(
+    objectSchema: T,
+    props: Array<[string, FieldDefinition]>,
+    allowMissingRequired: boolean
+  ): z.ZodTypeAny {
+    const conditional = props
+      .filter(([, def]) => def.conditional)
+      .map(([name, def]) => ({
+        name,
+        def,
+        schema: withRequired(this.buildFieldSchema(def, allowMissingRequired), { ...def, conditional: undefined }, allowMissingRequired)
+      }))
+    if (conditional.length === 0) return objectSchema
+    return z.preprocess((raw, ctx) => {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw
+      const values = raw as Record<string, unknown>
+      for (const { name, def, schema } of conditional) {
+        if (!isVisible(def, values)) continue
+        const result = schema.safeParse(values[name])
+        if (result.success) continue
+        for (const issue of result.error.issues) {
+          ctx.addIssue({ ...issue, path: [name, ...issue.path] })
+        }
+      }
+      return raw
+    }, objectSchema)
+  }
+
   private formatZodErrors(zodError: z.ZodError): ValidationErrorDetail[] {
     return zodError.errors.map(error => ({
       field: error.path.join('.') || '_root',
@@ -190,6 +229,55 @@ export class DocumentValidator {
 /** Required fields must hold a value; the Studio sends null for every other field it has no value for. */
 function withRequired(schema: z.ZodSchema, fieldDef: FieldDefinition, allowMissingRequired: boolean): z.ZodSchema {
   return fieldDef.required && !allowMissingRequired ? requirePresence(schema) : schema.nullish()
+}
+
+/**
+ * Whether the Studio shows a field, given its sibling values (the other fields of the same
+ * object, or the document at the top level). Mirrors the Studio's evaluateConditional
+ * (studio/src/fields/definitions/ObjectField/validation.ts) branch for branch, defaults
+ * included: the server must treat as hidden exactly what the editor cannot see.
+ */
+function isVisible(fieldDef: FieldDefinition, values: Record<string, unknown>): boolean {
+  // A `hidden` function never reaches the Studio (schemas travel as JSON), so only a boolean counts
+  if (typeof fieldDef.hidden === 'boolean') return !fieldDef.hidden
+  const rule = fieldDef.conditional
+  if (!rule) return true
+  if (!rule.conditions) {
+    // A destructuring default in the Studio: only a missing operator means 'equals'
+    return evaluateCondition(values[rule.field as string], rule.value, rule.operator === undefined ? 'equals' : rule.operator)
+  }
+  const results = rule.conditions.map((condition) =>
+    evaluateCondition(values[condition.field], condition.value, condition.operator || 'equals')
+  )
+  return (rule.logic === undefined ? 'and' : rule.logic) === 'and' ? results.every(Boolean) : results.some(Boolean)
+}
+
+function evaluateCondition(actual: unknown, expected: unknown, operator: string): boolean {
+  switch (operator) {
+    case 'equals':
+      return actual === expected
+    case 'notEquals':
+      return actual !== expected
+    case 'contains':
+      if (typeof actual === 'string') return actual.includes(String(expected))
+      if (Array.isArray(actual)) return actual.includes(expected)
+      return false
+    case 'notContains':
+      if (typeof actual === 'string') return !actual.includes(String(expected))
+      if (Array.isArray(actual)) return !actual.includes(expected)
+      return true
+    case 'exists':
+      return actual !== undefined && actual !== null && actual !== ''
+    case 'notExists':
+      return actual === undefined || actual === null || actual === ''
+    case 'greaterThan':
+      return typeof actual === 'number' && typeof expected === 'number' && actual > expected
+    case 'lessThan':
+      return typeof actual === 'number' && typeof expected === 'number' && actual < expected
+    default:
+      // The Studio hides a field whose operator it does not know
+      return false
+  }
 }
 
 /**
