@@ -178,7 +178,7 @@
     "nodemailer": "^10.0.1",
     "pg": "^8.11.3",
     "resend": "^3.5.0",
-    "sharp": "^0.35.4"
+    "sharp": "^0.35.5"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20260914.1",
