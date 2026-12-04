@@ -177,7 +177,7 @@
   "optionalDependencies": {
     "nodemailer": "^10.0.1",
     "pg": "^8.11.3",
-    "resend": "^3.5.0",
+    "resend": "^6.41.0",
     "sharp": "^0.35.4"
   },
   "devDependencies": {
