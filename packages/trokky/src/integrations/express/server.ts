@@ -115,7 +115,7 @@ export async function startServer(
   const app: Express = express()
 
   // Trust proxy if configured
-  if (fullConfig.server.trustProxy) {
+  if (fullConfig.server.trustProxy !== undefined) {
     app.set('trust proxy', fullConfig.server.trustProxy)
     logger.debug('Trust proxy enabled', { value: fullConfig.server.trustProxy })
   }
@@ -719,7 +719,7 @@ export async function createServer(config: TrokkyConfig): Promise<{
   // Create Express app
   const app: Express = express()
 
-  if (fullConfig.server.trustProxy) {
+  if (fullConfig.server.trustProxy !== undefined) {
     app.set('trust proxy', fullConfig.server.trustProxy)
   }
 

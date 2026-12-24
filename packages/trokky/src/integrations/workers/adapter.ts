@@ -79,6 +79,8 @@ export async function toHttpRequest(request: Request, basePath = ''): Promise<Ht
     query,
     params: {},
     headers,
+    // Set by Cloudflare, which overwrites what a visitor sends
+    ip: request.headers.get('cf-connecting-ip') ?? undefined,
     body,
     files,
   }

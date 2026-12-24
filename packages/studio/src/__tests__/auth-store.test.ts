@@ -292,6 +292,23 @@ describe('a session that ended must stay ended', () => {
     expect(localStorage.getItem(AUTH_TOKEN_KEY)).toBeNull()
   })
 
+  it('keeps a replacing session whatever an older refresh answers', async () => {
+    for (const late of [{ token: 'late', refreshToken: 'late-refresh' }, null]) {
+      const store = new AuthStore()
+      let resolveRefresh: (value: any) => void = () => {}
+      store.setRefresher(() => new Promise(resolve => { resolveRefresh = resolve }))
+      store.persist('old-token', 'old-refresh')
+
+      const pending = store.refresh()
+      store.replace('new-token', 'new-refresh')
+      resolveRefresh(late)
+
+      // The caller goes on with the new session instead of ending it
+      expect(await pending).toEqual({ token: 'new-token', refreshToken: 'new-refresh' })
+      expect(store.getTokens()).toEqual({ token: 'new-token', refreshToken: 'new-refresh' })
+    }
+  })
+
   it('does not let a late failure clear a newer session', async () => {
     const store = new AuthStore()
     let rejectRefresh: (reason?: unknown) => void = () => {}

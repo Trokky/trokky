@@ -339,9 +339,12 @@ export interface StorageAdapterOptions {
 export interface ApiConfig {
   basePath?: string
   cors?: boolean
+  /** Budget of each operation, counted for all callers together. Default: 1000 a minute */
   rateLimit?: {
     windowMs?: number
     maxRequests?: number
+    /** A different budget for some operations, by name */
+    limits?: Record<string, { windowMs: number; maxRequests: number }>
   }
 }
 
@@ -401,6 +404,7 @@ export interface TrokkyConfig {
   }
   security?: {
     validateInput?: boolean
+    /** `false` also turns off the limits on sign-in attempts; those on two-factor codes stay */
     rateLimitEnabled?: boolean
     tokens?: {
       accessTokenTtl?: string

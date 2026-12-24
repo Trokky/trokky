@@ -99,14 +99,22 @@ export class TOTPService {
    * Allows for time drift by checking adjacent time windows
    */
   verifyCode(secret: string, code: string, window: number = 1): boolean {
+    return this.findCodeTime(secret, code, window) !== null
+  }
+
+  /**
+   * The moment a valid code belongs to, in milliseconds, or null. RFC 6238 wants each code
+   * accepted once, and that moment is what tells one code from the next.
+   */
+  findCodeTime(secret: string, code: string, window: number = 1): number | null {
     if (!code || code.length !== this.config.digits) {
-      return false
+      return null
     }
 
     // Clean the code (remove spaces, ensure digits only)
     const cleanCode = code.replace(/\s/g, '')
     if (!/^\d+$/.test(cleanCode)) {
-      return false
+      return null
     }
 
     const currentTime = Math.floor(Date.now() / 1000)
@@ -118,12 +126,12 @@ export class TOTPService {
 
       if (this.timingSafeCompare(cleanCode, expectedCode)) {
         logger.debug('TOTP code verified', { window: i })
-        return true
+        return timeStep * this.config.period * 1000
       }
     }
 
     logger.debug('TOTP code verification failed')
-    return false
+    return null
   }
 
   /**

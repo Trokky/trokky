@@ -5,6 +5,7 @@
  * wiring engine.ts performs) so the service can be exercised in isolation.
  */
 
+import { saveAuthFlowState, getAuthFlowState, consumeAuthFlowState } from '../../core/security/auth-flow-store.js'
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { AuthService } from '../../core/services/auth-service.js'
 import { DocumentService } from '../../core/services/document-service.js'
@@ -81,8 +82,12 @@ function createHarness(): ServiceHarness {
     trustDevice: () => {
       throw new Error('trustDevice is not exercised by these tests')
     },
-    getTOTPService: (): TOTPService => {
-      throw new Error('getTOTPService is not exercised by these tests')
+    reserveMFAAttempt: async () => async () => undefined,
+    spendBackupCode: async () => ({ valid: false, remainingCodes: [] }),
+    flowStates: {
+      save: state => saveAuthFlowState(null, state),
+      get: (id, kind) => getAuthFlowState(null, id, kind),
+      consume: (id, kind) => consumeAuthFlowState(null, id, kind)
     }
   })
 

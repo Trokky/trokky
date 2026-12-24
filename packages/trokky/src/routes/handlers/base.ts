@@ -5,7 +5,8 @@
  * used by the domain specific route handlers.
  */
 
-import { TrokkyCore, InvalidInputError, createLogger, ROLE_PERMISSIONS } from '../../core/index.js'
+import { TrokkyCore, InvalidInputError, RateLimitError, createLogger, ROLE_PERMISSIONS } from '../../core/index.js'
+import { retryAfterHeader } from '../auth/too-many-requests.js'
 import type { Permission, UserSession } from '../../types/auth.js'
 import type { HttpRequest, HttpResponse, HttpMethod, ApiResponse, RouteDefinition, RouteHandler } from '../types.js'
 import type { RouteHandlerConfig } from './types.js'
@@ -139,6 +140,7 @@ export abstract class BaseRoutes {
       status: statusCode,
       headers: {
         'Content-Type': 'application/json',
+        ...(error instanceof RateLimitError ? retryAfterHeader(error) : {}),
         ...corsHeaders
       },
       body: response

@@ -7,10 +7,13 @@ import {
   type CaptchaVerificationResult
 } from '../security/captcha/index.js'
 import { TrokkyConfig } from '../types/index.js'
+import type { JwtSecretEnvironment } from '../security/jwt-secret.js'
 
 export interface CaptchaServiceDependencies {
   config: TrokkyConfig
   logger: TrokkyLogger
+  /** Where this runs: a missing captcha is refused in production and let through elsewhere */
+  environment: JwtSecretEnvironment
 }
 
 /**
@@ -19,7 +22,16 @@ export interface CaptchaServiceDependencies {
 export class CaptchaService {
   private captchaProvider: CaptchaProvider | null = null
 
-  constructor(private readonly deps: CaptchaServiceDependencies) {}
+  constructor(private readonly deps: CaptchaServiceDependencies) {
+    if (deps.config.captcha && !this.isCaptchaConfigured()) {
+      const { provider, siteKey, secretKey } = deps.config.captcha
+      const missing = Object.entries({ provider, siteKey, secretKey }).filter(([, value]) => !value).map(([key]) => key)
+      deps.logger.error(
+        `CAPTCHA is set up but captcha.${missing.join(' and captcha.')} is empty: sign-in runs without it, and ` +
+          'verifyCaptcha() refuses every form in production. Set the keys, or remove `captcha` from the config.'
+      )
+    }
+  }
 
   /**
    * Get or create the CAPTCHA provider instance
@@ -81,12 +93,24 @@ export class CaptchaService {
    * Verify a CAPTCHA token
    * @param token - The CAPTCHA token from the frontend widget
    * @param remoteIp - Optional client IP address for verification
+   * @param options.required - Refuse outside production too when no CAPTCHA is configured
+   *
+   * Whoever calls this counts on it, so without a working provider the answer is no: a site that
+   * lost its keys must not look protected. Outside production it passes, so that a form can be
+   * tried locally without keys. A form that works without a CAPTCHA checks isCaptchaConfigured().
    */
-  public async verifyCaptcha(token: string, remoteIp?: string): Promise<CaptchaVerificationResult> {
+  public async verifyCaptcha(
+    token: string,
+    remoteIp?: string,
+    options: { required?: boolean } = {}
+  ): Promise<CaptchaVerificationResult> {
     const provider = this.getCaptchaProvider()
     if (!provider) {
-      this.deps.logger.warn('CAPTCHA verification called but no provider configured')
-      // Fail open if not configured - allows systems without CAPTCHA to work
+      if (options.required || this.isCaptchaConfigured() || this.deps.environment === 'production') {
+        this.deps.logger.error('CAPTCHA verification refused: no CAPTCHA provider is configured')
+        return { success: false, errorCodes: ['captcha-not-configured'] }
+      }
+      this.deps.logger.warn('CAPTCHA not checked: no provider is configured (refused in production)')
       return { success: true }
     }
     return provider.verify(token, remoteIp)

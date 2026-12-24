@@ -135,6 +135,26 @@ describe('Express Integration', () => {
         .set('Authorization', `Bearer ${authToken}`)
 
       expect(res.status).toBe(200)
+
+      // The session is over on the server too: the rest of this file signs in again
+      const me = await request(app).get('/api/auth/me').set('Authorization', `Bearer ${authToken}`)
+      expect(me.status).toBe(401)
+      const login = await request(app).post('/api/auth/login').send({ username: 'admin', password: 'TestPassword123!' })
+      authToken = login.body.data.token
+    })
+  })
+
+  describe('sign-in limits', () => {
+    it('should count by the address the trusted proxy saw, not the one the visitor claims', async () => {
+      const guess = (i: number, proxySaw: string) => request(app)
+        .post('/api/auth/login')
+        .set('X-Forwarded-For', `10.9.8.${i}, ${proxySaw}`)
+        .send({ username: 'nobody', password: 'WrongPassword!' })
+      for (let i = 0; i < 10; i++) expect((await guess(i, '198.51.100.20')).status).toBe(401)
+      const refused = await guess(99, '198.51.100.20')
+      expect(refused.status).toBe(429)
+      expect(Number(refused.headers['retry-after'])).toBeGreaterThan(0)
+      expect((await guess(99, '198.51.100.21')).status).toBe(401)
     })
   })
 

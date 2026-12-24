@@ -19,6 +19,29 @@ const IMAGE_TRANSFORM_PARAMS = ['w', 'h', 'fm', 'q', 'fit', 'blur', 'sharp', 'gr
  */
 export const TRANSFORM_IGNORED_HEADER = 'X-Trokky-Origin-Ignored-Transforms'
 
+/** Types a browser shows without running anything in them. SVG is not one: it can hold a script. */
+const INERT_MEDIA_TYPE = /^(image\/(jpeg|png|gif|webp|avif|bmp|x-icon|vnd\.microsoft\.icon)|(video|audio)\/[a-z0-9.+-]+|application\/(pdf|json)|text\/(plain|csv))$/
+
+/** Lets a document draw itself, and nothing else: no script, no request, no access to this origin */
+const ACTIVE_MEDIA_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; sandbox"
+
+/**
+ * Headers that stop an uploaded file from acting as a page of this site, where it could read the
+ * Studio session. An SVG still opens in the browser, sandboxed, and works in an <img> as before;
+ * any other type that is not known to be inert is downloaded. Inert types get no CSP: `sandbox`
+ * stops Chrome from showing a PDF.
+ */
+function mediaSecurityHeaders(contentType: unknown, filename: string): Record<string, string> {
+  const type = String(contentType ?? '').split(';')[0].trim().toLowerCase()
+  const inert = INERT_MEDIA_TYPE.test(type)
+  const disposition = inert || type === 'image/svg+xml' ? 'inline' : 'attachment'
+  return {
+    'Content-Disposition': `${disposition}; filename="${filename}"`,
+    'X-Content-Type-Options': 'nosniff',
+    ...(!inert && { 'Content-Security-Policy': ACTIVE_MEDIA_CSP })
+  }
+}
+
 /** One log line per process, not one per image request. */
 let transformWarningLogged = false
 
@@ -338,7 +361,7 @@ export class MediaRoutes extends BaseRoutes {
         headers: {
           'Content-Type': mediaFile.contentType,
           'Content-Length': buffer.byteLength.toString(),
-          'Content-Disposition': `inline; filename="${mediaFile.filename}"`,
+          ...mediaSecurityHeaders(mediaFile.contentType, mediaFile.filename),
           'Cache-Control': 'public, max-age=31536000', // Cache for 1 year
           'ETag': `"${id}"`,
           ...this.buildCorsHeaders(),
@@ -398,7 +421,10 @@ export class MediaRoutes extends BaseRoutes {
             headers: {
               'Content-Type': `image/${variantInfo.format || 'webp'}`,
               'Content-Length': buffer.byteLength.toString(),
-              'Content-Disposition': `inline; filename="${id}-${variant}.${variantInfo.format || 'webp'}"`,
+              ...mediaSecurityHeaders(
+                `image/${variantInfo.format || 'webp'}`,
+                `${id}-${variant}.${variantInfo.format || 'webp'}`
+              ),
               'Cache-Control': 'public, max-age=31536000', // Cache for 1 year
               'ETag': `"${id}-${variant}"`,
               ...this.buildCorsHeaders()

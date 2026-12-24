@@ -100,6 +100,22 @@ export class AuthStore {
     this.emit()
   }
 
+  /**
+   * Go on with a session that replaces the current one. A refresh of the old one still in flight
+   * must neither overwrite it nor, when refused, end it.
+   */
+  replace(token: string, refreshToken?: string | null): void {
+    this.session += 1
+    this.inFlight = null
+    this.persist(token, refreshToken)
+  }
+
+  /** What a refresh answers when its session is gone: the one that replaced it, if any */
+  private current(): RefreshedSession | null {
+    const { token, refreshToken } = this.tokens
+    return token ? { token, refreshToken: refreshToken ?? undefined } : null
+  }
+
   clear(): void {
     // Invalidate any refresh already in flight: its response belongs to the
     // session being ended, and persisting it would resurrect the login.
@@ -148,7 +164,7 @@ export class AuthStore {
     this.inFlight = (async () => {
       try {
         const refreshed = await this.refresher!(refreshToken)
-        if (session !== this.session) return null
+        if (session !== this.session) return this.current()
         if (refreshed?.token) {
           this.persist(refreshed.token, refreshed.refreshToken)
           return refreshed
@@ -156,7 +172,7 @@ export class AuthStore {
         this.clear()
         return null
       } catch {
-        if (session !== this.session) return null
+        if (session !== this.session) return this.current()
         this.clear()
         return null
       } finally {

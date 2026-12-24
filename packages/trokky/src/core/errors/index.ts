@@ -56,9 +56,13 @@ export class InvalidInputError extends TrokkyError {
 }
 
 export class RateLimitError extends TrokkyError {
-  constructor(operation: string) {
-    super(`Rate limit exceeded for operation: ${operation}`, 'RATE_LIMIT_EXCEEDED', { operation })
+  /** How long until a new attempt can pass */
+  public readonly retryAfterMs?: number
+
+  constructor(operation: string, options: { message?: string; retryAfterMs?: number } = {}) {
+    super(options.message ?? `Rate limit exceeded for operation: ${operation}`, 'RATE_LIMIT_EXCEEDED', { operation })
     this.name = 'RateLimitError'
+    this.retryAfterMs = options.retryAfterMs
   }
 }
 

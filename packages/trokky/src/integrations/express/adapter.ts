@@ -65,6 +65,8 @@ export class ExpressAdapter {
       query,
       params: req.params,
       headers,
+      // Follows the app's `trust proxy`: the address the trusted proxy saw
+      ip: req.ip,
       body,
       files
     }

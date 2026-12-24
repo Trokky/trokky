@@ -1,9 +1,12 @@
 import type { CryptoAdapter } from '../crypto/adapter.js'
+import { InvalidInputError } from '../errors/index.js'
 import { scopedPermissions } from '../security/oauth2/scoped-permissions.js'
 import type { TrokkyLogger } from '../utils/logger.js'
 import type { AuditEvent } from '../core/engine.js'
 import type { MFARequirement } from './mfa-service.js'
-import type { TOTPService } from '../security/mfa/index.js'
+import type { AuthFlowState } from '../types/storage-adapters.js'
+import { generateRandomHex } from '../utils/universal-crypto.js'
+import { lifetimeMs, passwordFingerprint } from '../security/session.js'
 import type {
   AppToken,
   AuthenticationResult,
@@ -44,7 +47,30 @@ export interface AuthServiceDependencies {
     deviceName: string,
     options?: { ipAddress?: string; userAgent?: string }
   ) => Promise<TrustedDevice>
-  getTOTPService: (issuer?: string) => TOTPService
+  /** Count an attempt at a second factor or throw RateLimitError; call the result when it was right */
+  reserveMFAAttempt: (user: User) => Promise<() => Promise<void>>
+  /** Takes a backup code off the user's list, if it is on it */
+  spendBackupCode: (userId: string, code: string) => Promise<{ valid: boolean; remainingCodes: string[] }>
+  /** Short-lived records shared by every process: ended sessions, open two-factor challenges */
+  flowStates: {
+    save: (state: AuthFlowState) => Promise<void>
+    get: (id: string, kind: AuthFlowState['kind']) => Promise<AuthFlowState | null>
+    consume: (id: string, kind: AuthFlowState['kind']) => Promise<AuthFlowState | null>
+  }
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000
+
+/** Lifetime of a refresh token when the person chose to stay signed in */
+const REMEMBERED_REFRESH_TTL = '30d'
+
+type MFATokenPayload = {
+  type: 'mfa_pending' | 'mfa_setup'
+  jti: string
+  userId: string
+  username: string
+  mfaMethods?: MFAMethodType[]
+  allowedMethods?: MFAMethodType[]
 }
 
 /**
@@ -114,9 +140,34 @@ export class AuthService {
     return { isWeak: false }
   }
 
+  /**
+   * The fingerprint a token for this user carries. A user record that went through an API answer
+   * has lost its password hash, so it is read again: a token made without it would never work.
+   */
+  private async fingerprintOf(user: User): Promise<string> {
+    const passwordHash = user.passwordHash || (await this.deps.getUser(user.id))?.passwordHash
+    return passwordFingerprint(passwordHash, this.deps.jwtSecret)
+  }
+
+  /** Whether a token was made with the password this user has now */
+  private matchesPassword(decoded: Record<string, unknown>, user: User): boolean {
+    return decoded.pwd === passwordFingerprint(user.passwordHash, this.deps.jwtSecret)
+  }
+
   // JWT Token Management
-  public async generateAuthToken(user: User, expiresIn: string = '24h', rememberMe?: boolean): Promise<string> {
-    const payload: Omit<UserSession, 'loginAt' | 'expiresAt'> & { rememberMe?: boolean } = {
+  /**
+   * A session token for a user. Pass the same `sessionId` for the tokens of one sign-in, so that
+   * signing out ends them together.
+   */
+  public async generateAuthToken(
+    user: User,
+    expiresIn: string = '24h',
+    rememberMe?: boolean,
+    sessionId: string = generateRandomHex(16)
+  ): Promise<string> {
+    const payload: Omit<UserSession, 'loginAt' | 'expiresAt'> & { rememberMe?: boolean; sid: string; pwd: string } = {
+      sid: sessionId,
+      pwd: await this.fingerprintOf(user),
       userId: user.id,
       username: user.username,
       role: user.role,
@@ -161,6 +212,17 @@ export class AuthService {
       const currentUser = await this.deps.getUser(userId)
       if (!currentUser || !currentUser.isActive) {
         return null // User no longer exists or is inactive
+      }
+
+      // A session ends when the password changes, or when it is signed out. One from before
+      // sessions could be ended carries neither mark, and is refused: signing in again is cheap.
+      if (!scopes) {
+        if (!this.matchesPassword(decoded, currentUser) || typeof decoded.sid !== 'string') {
+          return null
+        }
+        if (await this.deps.flowStates.get(decoded.sid, 'session_revoked')) {
+          return null
+        }
       }
 
       if (scopes) {
@@ -212,19 +274,9 @@ export class AuthService {
       if (scopes) {
         return null
       }
-      // If we can't fetch user data, fall back to JWT payload for backwards compatibility
-      if (!decoded.role || !decoded.permissions) {
-        return null
-      }
-
-      return {
-        userId,
-        username,
-        role: decoded.role,
-        permissions: decoded.permissions,
-        loginAt,
-        expiresAt
-      }
+      // Whether this session was ended, or its user deactivated, cannot be known now. That is an
+      // error and not a "no", which would sign people out whenever storage hiccups.
+      throw error
     }
   }
 
@@ -270,7 +322,7 @@ export class AuthService {
   ): Promise<AuthenticationResult | null> {
     try {
       // Get user by username
-      const user = await this.deps.getUserByUsername(username)
+      let user = await this.deps.getUserByUsername(username)
       if (!user || !user.isActive) {
         return null
       }
@@ -346,6 +398,17 @@ export class AuthService {
           this.deps.logger.warn('Failed to persist login update', { userId: user.id })
         }
       }
+
+      // The tokens below are tied to the password as stored now, which the upgrade above, a
+      // parallel sign-in or a reset may have just rewritten. Only the first two still match.
+      const current = await this.deps.getUser(user.id)
+      if (!current || !current.isActive) {
+        return null
+      }
+      if (current.passwordHash !== user.passwordHash && !(await this.verifyPassword(password, current.passwordHash))) {
+        return null
+      }
+      user = current
 
       // Check MFA requirements
       const mfaStatus = await this.deps.checkMFARequired(user.id)
@@ -424,8 +487,11 @@ export class AuthService {
       // No MFA required - issue full tokens
       return this.issueFullTokens(user, options)
     } catch (error) {
-      console.error('Authentication failed:', error instanceof Error ? error.message : 'Unknown error')
-      return null
+      // A name nobody can have
+      if (error instanceof InvalidInputError) return null
+      // Not a wrong password, so not answered as one
+      this.deps.logger.error('Authentication failed', { error: error instanceof Error ? error.message : String(error) })
+      throw error
     }
   }
 
@@ -436,16 +502,7 @@ export class AuthService {
     user: User,
     options: { rememberMe?: boolean } = {}
   ): Promise<AuthenticationSuccessResult> {
-    const securityConfig = this.deps.config.security?.tokens
-    const tokenExpiresIn = options.rememberMe
-      ? (securityConfig?.rememberMeTtl || '7d')
-      : (securityConfig?.accessTokenTtl || '2h')
-    const refreshTokenExpiresIn = options.rememberMe
-      ? '30d'
-      : (securityConfig?.refreshTokenTtl || '7d')
-
-    const token = await this.generateAuthToken(user, tokenExpiresIn, options.rememberMe)
-    const refreshToken = await this.generateAuthToken(user, refreshTokenExpiresIn, options.rememberMe)
+    const { token, refreshToken, expiresAt } = await this.issueTokenPair(user, options.rememberMe)
 
     // Log successful login
     this.deps.logAuditEvent({
@@ -462,10 +519,6 @@ export class AuthService {
       }
     })
 
-    // Get token expiration time
-    const session = await this.verifyAuthToken(token)
-    const expiresAt = session?.expiresAt || new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString()
-
     // Return user without password hash
     const { passwordHash, ...safeUser } = user
     return {
@@ -477,30 +530,106 @@ export class AuthService {
     }
   }
 
+  /** The access and refresh tokens of one session, new unless its id is given */
+  private async issueTokenPair(
+    user: User,
+    rememberMe?: boolean,
+    sessionId: string = generateRandomHex(16)
+  ): Promise<{ token: string; refreshToken: string; expiresAt: string }> {
+    const ttl = this.deps.config.security?.tokens
+    const accessTtl = rememberMe ? (ttl?.rememberMeTtl || '7d') : (ttl?.accessTokenTtl || '2h')
+    const refreshTtl = rememberMe ? REMEMBERED_REFRESH_TTL : (ttl?.refreshTokenTtl || '7d')
+
+    const token = await this.generateAuthToken(user, accessTtl, rememberMe, sessionId)
+    const refreshToken = await this.generateAuthToken(user, refreshTtl, rememberMe, sessionId)
+    const decoded = await this.deps.cryptoAdapter.verifyJWT(token, this.deps.jwtSecret)
+    const expiresAt = new Date(decoded?.exp ? decoded.exp * 1000 : Date.now() + 2 * 60 * 60 * 1000).toISOString()
+    return { token, refreshToken, expiresAt }
+  }
+
+  /** Start a new session, keeping "stay signed in" as `previousToken` had it */
+  public async startSession(
+    user: User,
+    previousToken?: string
+  ): Promise<{ token: string; refreshToken: string; expiresAt: string }> {
+    const previous = previousToken
+      ? await this.deps.cryptoAdapter.verifyJWT(previousToken, this.deps.jwtSecret).catch(() => null)
+      : null
+    return this.issueTokenPair(user, previous?.rememberMe === true)
+  }
+
+  /**
+   * End the session a token belongs to. Holding the token is enough to end it. The record is kept
+   * for as long as any token of the session can still be valid.
+   */
+  public async revokeSession(token: string): Promise<boolean> {
+    const decoded = await this.deps.cryptoAdapter.verifyJWT(token, this.deps.jwtSecret).catch(() => null)
+    // Only a session token: an application's grant is revoked, not signed out
+    if (!decoded || decoded.type !== undefined || typeof decoded.sid !== 'string') {
+      return false
+    }
+    const ttl = this.deps.config.security?.tokens
+    const longest = Math.max(
+      ...[REMEMBERED_REFRESH_TTL, ttl?.accessTokenTtl, ttl?.refreshTokenTtl, ttl?.rememberMeTtl]
+        .map(lifetimeMs),
+      decoded.exp ? decoded.exp * 1000 - Date.now() : 0
+    )
+    await this.deps.flowStates.save({
+      id: decoded.sid,
+      kind: 'session_revoked',
+      data: {},
+      expiresAt: new Date(Date.now() + longest + DAY_MS).toISOString()
+    })
+    return true
+  }
+
+  /**
+   * A token for the step between the password and a full session. It works once: the record saved
+   * with it is taken when the step completes. Like a session, it dies with the password.
+   */
+  private async generateMFAToken(
+    user: User,
+    claims: Omit<MFATokenPayload, 'jti' | 'userId' | 'username'>,
+    minutes: number
+  ): Promise<string> {
+    const jti = generateRandomHex(16)
+    const payload = { ...claims, jti, pwd: await this.fingerprintOf(user), userId: user.id, username: user.username }
+    const token = await this.deps.cryptoAdapter.generateJWT(payload, this.deps.jwtSecret, { expiresIn: `${minutes}m` })
+    await this.deps.flowStates.save({
+      id: jti,
+      kind: 'mfa_challenge',
+      data: {},
+      expiresAt: new Date(Date.now() + minutes * 60 * 1000).toISOString()
+    })
+    return token
+  }
+
+  /** The payload of an MFA token that can still be used, with its user as stored now */
+  private async readMFAToken(token: string): Promise<{ payload: MFATokenPayload; user: User } | null> {
+    const payload = await this.deps.cryptoAdapter.verifyJWT(token, this.deps.jwtSecret) as
+      (MFATokenPayload & Record<string, unknown>) | null
+    if (!payload || (payload.type !== 'mfa_pending' && payload.type !== 'mfa_setup') || typeof payload.jti !== 'string') {
+      return null
+    }
+    const user = await this.deps.getUser(payload.userId)
+    if (!user || !user.isActive || !this.matchesPassword(payload, user)) {
+      return null
+    }
+    return (await this.deps.flowStates.get(payload.jti, 'mfa_challenge')) ? { payload, user } : null
+  }
+
   /**
    * Generate MFA pending token (used when MFA verification is needed)
    */
   public async generateMFAPendingToken(user: User, methods: MFAMethodType[]): Promise<string> {
-    const payload = {
-      type: 'mfa_pending',
-      userId: user.id,
-      username: user.username,
-      mfaMethods: methods
-    }
-    return this.deps.cryptoAdapter.generateJWT(payload, this.deps.jwtSecret, { expiresIn: '5m' })
+    return this.generateMFAToken(user, { type: 'mfa_pending', mfaMethods: methods }, 5)
   }
 
   /**
    * Generate MFA setup token (used when org requires MFA but user hasn't set it up)
    */
   public async generateMFASetupToken(user: User, allowedMethods: MFAMethodType[]): Promise<string> {
-    const payload = {
-      type: 'mfa_setup',
-      userId: user.id,
-      username: user.username,
-      allowedMethods
-    }
-    return this.deps.cryptoAdapter.generateJWT(payload, this.deps.jwtSecret, { expiresIn: '15m' })
+    return this.generateMFAToken(user, { type: 'mfa_setup', allowedMethods }, 15)
   }
 
   /**
@@ -512,20 +641,13 @@ export class AuthService {
     options: { rememberMe?: boolean; trustDevice?: boolean; deviceId?: string; deviceName?: string } = {}
   ): Promise<AuthenticationSuccessResult | null> {
     try {
-      // Verify MFA pending token
-      const payload = await this.deps.cryptoAdapter.verifyJWT(mfaToken, this.deps.jwtSecret) as {
-        type: string
-        userId: string
-        username: string
-      } | null
-
-      if (!payload || payload.type !== 'mfa_pending') {
+      const pending = await this.readMFAToken(mfaToken)
+      if (!pending || pending.payload.type !== 'mfa_pending') {
         return null
       }
-
-      // Get user
-      const user = await this.deps.getUser(payload.userId)
-      if (!user || !user.isActive) {
+      const { payload, user } = pending
+      // Taken in one step, so two answers at once open one session
+      if (!(await this.deps.flowStates.consume(payload.jti, 'mfa_challenge'))) {
         return null
       }
 
@@ -557,13 +679,7 @@ export class AuthService {
     allowedMethods: MFAMethodType[]
   } | null> {
     try {
-      const payload = await this.deps.cryptoAdapter.verifyJWT(setupToken, this.deps.jwtSecret) as {
-        type: string
-        userId: string
-        username: string
-        allowedMethods: MFAMethodType[]
-      } | null
-
+      const payload = (await this.readMFAToken(setupToken))?.payload
       if (!payload || payload.type !== 'mfa_setup') {
         return null
       }
@@ -571,7 +687,7 @@ export class AuthService {
       return {
         userId: payload.userId,
         username: payload.username,
-        allowedMethods: payload.allowedMethods
+        allowedMethods: payload.allowedMethods ?? []
       }
     } catch {
       return null
@@ -589,25 +705,13 @@ export class AuthService {
     allowedMethods?: MFAMethodType[]
   } | null> {
     try {
-      const payload = await this.deps.cryptoAdapter.verifyJWT(token, this.deps.jwtSecret) as {
-        type: string
-        userId: string
-        username: string
-        mfaMethods?: MFAMethodType[]
-        allowedMethods?: MFAMethodType[]
-      } | null
-
+      const payload = (await this.readMFAToken(token))?.payload
       if (!payload) {
         return null
       }
 
-      // Validate it's an MFA token type
-      if (payload.type !== 'mfa_pending' && payload.type !== 'mfa_setup') {
-        return null
-      }
-
       return {
-        type: payload.type as 'mfa_pending' | 'mfa_setup',
+        type: payload.type,
         userId: payload.userId,
         username: payload.username,
         mfaMethods: payload.mfaMethods,
@@ -627,28 +731,21 @@ export class AuthService {
     options: { rememberMe?: boolean } = {}
   ): Promise<AuthenticationSuccessResult | null> {
     try {
-      // Verify MFA setup token
-      const payload = await this.deps.cryptoAdapter.verifyJWT(setupToken, this.deps.jwtSecret) as {
-        type: string
-        userId: string
-        username: string
-      } | null
-
-      if (!payload || payload.type !== 'mfa_setup') {
+      const setup = await this.readMFAToken(setupToken)
+      if (!setup || setup.payload.type !== 'mfa_setup') {
         return null
       }
-
-      // Get user
-      const user = await this.deps.getUser(payload.userId)
-      if (!user || !user.isActive) {
-        return null
-      }
+      const { payload, user } = setup
 
       // Verify user now has MFA enabled
       if (!user.mfa?.enabled || !user.mfa.methods?.some(m => m.enabled && m.verified)) {
         this.deps.logger.warn('MFA setup completion attempted but MFA not enabled', {
           userId: user.id
         })
+        return null
+      }
+
+      if (!(await this.deps.flowStates.consume(payload.jti, 'mfa_challenge'))) {
         return null
       }
 
@@ -680,72 +777,35 @@ export class AuthService {
       return { valid: false, remainingCodes: [] }
     }
 
-    const totpService = this.deps.getTOTPService()
-    const result = totpService.verifyBackupCode(user.mfa.backupCodes, code)
-
-    if (result.valid) {
-      // Update user with remaining codes
-      await this.deps.updateUser(userId, {
-        mfa: {
-          ...user.mfa,
-          backupCodes: result.remainingCodes
-        }
-      } as UpdateUserData)
-
-      this.deps.logger.info('Backup code used', {
-        userId,
-        remainingCodes: result.remainingCodes.length
-      })
-    }
-
+    const attemptWasRight = await this.deps.reserveMFAAttempt(user)
+    const result = await this.deps.spendBackupCode(userId, code)
+    if (result.valid) await attemptWasRight()
     return result
   }
 
+  /**
+   * New tokens for the session of a refresh token, or null when it is over. Throws when storage
+   * cannot be read: answering null would tell the client to sign the person out.
+   */
   public async refreshAuthToken(refreshToken: string): Promise<{ token: string; refreshToken: string; user: User; expiresAt: string } | null> {
-    try {
-      // Verify the refresh token
-      const session = await this.verifyAuthToken(refreshToken)
-      // Only a Studio session renews into a Studio session. An OAuth2 access token must not:
-      // that would turn a scoped grant into the user's full rights.
-      if (!session || session.clientId) {
-        return null
-      }
-
-      // Get the user
-      const user = await this.deps.getUser(session.userId)
-      if (!user || !user.isActive) {
-        return null
-      }
-
-      // Extract rememberMe flag from the refresh token payload
-      const decoded = await this.deps.cryptoAdapter.verifyJWT(refreshToken, this.deps.jwtSecret)
-      const rememberMe = decoded?.rememberMe === true
-
-      // Generate new tokens preserving the rememberMe state
-      const securityConfig = this.deps.config.security?.tokens
-      const tokenExpiresIn = rememberMe
-        ? (securityConfig?.rememberMeTtl || '7d')
-        : (securityConfig?.accessTokenTtl || '2h')
-      const refreshTokenExpiresIn = rememberMe
-        ? '30d'
-        : (securityConfig?.refreshTokenTtl || '7d')
-
-      const newToken = await this.generateAuthToken(user, tokenExpiresIn, rememberMe)
-      const newRefreshToken = await this.generateAuthToken(user, refreshTokenExpiresIn, rememberMe)
-
-      // Get the new token's expiration time
-      const newSession = await this.verifyAuthToken(newToken)
-      const expiresAt = newSession?.expiresAt || new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString()
-
-      return {
-        token: newToken,
-        refreshToken: newRefreshToken,
-        user,
-        expiresAt
-      }
-    } catch (error) {
-      this.deps.logger.error('Failed to refresh auth token', { error: error instanceof Error ? error.message : String(error) })
+    // Verify the refresh token
+    const session = await this.verifyAuthToken(refreshToken)
+    // Only a Studio session renews into a Studio session. An OAuth2 access token must not:
+    // that would turn a scoped grant into the user's full rights.
+    if (!session || session.clientId) {
       return null
     }
+
+    const decoded = await this.deps.cryptoAdapter.verifyJWT(refreshToken, this.deps.jwtSecret)
+    const user = await this.deps.getUser(session.userId)
+    // Compared again on this copy: the new tokens are tied to its password, and a reset since
+    // the check above must not be handed on to the old session
+    if (!decoded || !user || !user.isActive || !this.matchesPassword(decoded, user)) {
+      return null
+    }
+
+    // Same session, same "stay signed in"
+    const tokens = await this.issueTokenPair(user, decoded.rememberMe === true, decoded.sid as string)
+    return { ...tokens, user }
   }
 }

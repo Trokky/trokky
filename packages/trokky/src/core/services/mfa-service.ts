@@ -26,11 +26,19 @@ export interface MFAServiceDependencies {
   getUser: (id: string) => Promise<User | null>
   updateUser: (id: string, userData: UpdateUserData) => Promise<User>
   getSettings: () => Promise<SettingsConfig | null>
-  verifyPassword: (plainPassword: string, hashedPassword: string) => Promise<boolean>
+  /** Checks the password of somebody signed in; throws RateLimitError after too many wrong ones */
+  confirmPassword: (user: User, password: string) => Promise<boolean>
   logAuditEvent: (event: AuditEvent) => void
   /** Name shown in authenticator apps, resolved from config and settings. */
   getMfaIssuer: (settings?: { organizationName?: string; studioTitle?: string }) => string
+  /** Count an attempt at a second factor or throw RateLimitError; call the result when it was right */
+  reserveMFAAttempt: (user: User) => Promise<() => Promise<void>>
+  /** True the first time only: see RateLimiter.claimOnce */
+  claimOnce: (operation: string, key: string, windowMs: number, at?: number) => Promise<boolean>
 }
+
+const DAY_MS = 24 * 60 * 60 * 1000
+const CENTURY_MS = 100 * 365 * DAY_MS
 
 /**
  * Generate a cryptographically secure random secret.
@@ -226,11 +234,11 @@ export class MFAService {
 
     // Verify the code
     const totpService = this.getTOTPService()
-    const isValid = totpService.verifyCode(pendingTOTP.secret, code)
-
-    if (!isValid) {
+    const attemptWasRight = await this.deps.reserveMFAAttempt(user)
+    if (!(await this.useTOTPCode(userId, pendingTOTP.secret, code))) {
       throw new InvalidInputError('Invalid TOTP code', 'code')
     }
+    await attemptWasRight()
 
     // Update TOTP method as verified and enabled
     const verifiedTOTP: MFAMethod = {
@@ -355,6 +363,7 @@ export class MFAService {
 
     // Verify the code
     const emailService = this.getEmailOTPService()
+    const attemptWasRight = await this.deps.reserveMFAAttempt(user)
     const verificationResult = emailService.verifyCode(code, storedOTP)
 
     if (!verificationResult.valid) {
@@ -379,6 +388,8 @@ export class MFAService {
         'code'
       )
     }
+
+    await attemptWasRight()
 
     // Create verified email MFA method
     const emailMethod: MFAMethod = {
@@ -422,9 +433,55 @@ export class MFAService {
     return { enabled: true, backupCodes }
   }
 
+  /** Backup codes being spent, by user */
+  private readonly spending = new Map<string, Promise<unknown>>()
+
+  /**
+   * Take a backup code off the user's list, if it is on it. One at a time for each user: the list
+   * is read and written whole, and two at once would each put the other's used code back.
+   */
+  public async spendBackupCode(userId: string, code: string): Promise<{ valid: boolean; remainingCodes: string[] }> {
+    const previous = this.spending.get(userId) ?? Promise.resolve()
+    const turn = previous.catch(() => undefined).then(() => this.takeBackupCode(userId, code))
+    this.spending.set(userId, turn)
+    try {
+      return await turn
+    } finally {
+      if (this.spending.get(userId) === turn) this.spending.delete(userId)
+    }
+  }
+
+  private async takeBackupCode(userId: string, code: string): Promise<{ valid: boolean; remainingCodes: string[] }> {
+    const user = await this.deps.getUser(userId)
+    if (!user?.mfa?.backupCodes) return { valid: false, remainingCodes: [] }
+
+    const totpService = this.getTOTPService()
+    const result = totpService.verifyBackupCode(user.mfa.backupCodes, code)
+    if (!result.valid) return result
+    // For other processes sharing the counters: one may write its older list back over this one,
+    // so the code stays spent for good, not only while both are at it
+    if (!(await this.deps.claimOnce('mfa-backup', `${userId}:${totpService.hashBackupCode(code)}`, CENTURY_MS, 0))) {
+      return { valid: false, remainingCodes: result.remainingCodes }
+    }
+
+    await this.deps.updateUser(userId, { mfa: { ...user.mfa, backupCodes: result.remainingCodes } } as UpdateUserData)
+    this.deps.logger.info('Backup code used', { userId, remainingCodes: result.remainingCodes.length })
+    return result
+  }
+
+  /** Whether a TOTP code is right and was not used before */
+  private async useTOTPCode(userId: string, secret: string, code: string): Promise<boolean> {
+    const codeTime = this.getTOTPService().findCodeTime(secret, code)
+    if (codeTime === null) return false
+    // Kept well past the minute and a half in which the code is accepted
+    return this.deps.claimOnce('mfa-totp', `${userId}:${secret}:${codeTime}`, 5 * 60 * 1000, codeTime)
+  }
+
   /**
    * Verify MFA code during login
    * Supports TOTP, email, and backup codes
+   *
+   * Throws RateLimitError after too many wrong codes for this user, whatever the method.
    */
   public async verifyMFACode(
     userId: string,
@@ -436,14 +493,21 @@ export class MFAService {
       throw new InvalidInputError('User not found', 'userId')
     }
 
+    const attemptWasRight = await this.deps.reserveMFAAttempt(user)
+    const valid = await this.checkMFACode(user, code, method)
+    if (valid) await attemptWasRight()
+    return valid
+  }
+
+  private async checkMFACode(user: User, code: string, method: 'totp' | 'email' | 'backup'): Promise<boolean> {
+    const userId = user.id
     if (method === 'totp') {
       const totpMethod = user.mfa?.methods?.find(m => m.type === 'totp' && m.enabled && m.verified)
       if (!totpMethod?.secret) {
         throw new InvalidInputError('TOTP not configured for this user', 'method')
       }
 
-      const totpService = this.getTOTPService()
-      return totpService.verifyCode(totpMethod.secret, code)
+      return this.useTOTPCode(userId, totpMethod.secret, code)
     }
 
     if (method === 'backup') {
@@ -452,25 +516,7 @@ export class MFAService {
         throw new InvalidInputError('No backup codes available', 'method')
       }
 
-      const totpService = this.getTOTPService()
-      const result = totpService.verifyBackupCode(hashedCodes, code)
-
-      if (result.valid) {
-        // Update user with remaining backup codes
-        await this.deps.updateUser(userId, {
-          mfa: {
-            ...user.mfa!,
-            backupCodes: result.remainingCodes
-          }
-        } as UpdateUserData)
-
-        this.deps.logger.info('Backup code used', {
-          userId,
-          remainingCodes: result.remainingCodes.length
-        })
-      }
-
-      return result.valid
+      return (await this.spendBackupCode(userId, code)).valid
     }
 
     if (method === 'email') {
@@ -482,6 +528,10 @@ export class MFAService {
 
       const emailService = this.getEmailOTPService()
       const result = emailService.verifyCode(code, storedOTP)
+
+      if (result.valid && !(await this.deps.claimOnce('mfa-email', `${userId}:${storedOTP.createdAt}:${storedOTP.codeHash}`, DAY_MS))) {
+        return false
+      }
 
       if (result.valid) {
         // Clear the OTP
@@ -575,7 +625,7 @@ export class MFAService {
     }
 
     // Verify password
-    const isPasswordValid = await this.deps.verifyPassword(password, user.passwordHash)
+    const isPasswordValid = await this.deps.confirmPassword(user, password)
     if (!isPasswordValid) {
       throw new InvalidInputError('Invalid password', 'password')
     }
@@ -629,7 +679,7 @@ export class MFAService {
     }
 
     // Verify password
-    const isPasswordValid = await this.deps.verifyPassword(password, user.passwordHash)
+    const isPasswordValid = await this.deps.confirmPassword(user, password)
     if (!isPasswordValid) {
       throw new InvalidInputError('Invalid password', 'password')
     }
@@ -678,7 +728,7 @@ export class MFAService {
     }
 
     // Verify password
-    const isPasswordValid = await this.deps.verifyPassword(password, user.passwordHash)
+    const isPasswordValid = await this.deps.confirmPassword(user, password)
     if (!isPasswordValid) {
       throw new InvalidInputError('Invalid password', 'password')
     }

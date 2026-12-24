@@ -154,8 +154,11 @@ export class HttpClient {
   async logout(): Promise<void> {
     if (this.tokens?.accessToken) {
       try {
+        // The refresh token too: it still names the session once the access token has expired
         await this.request('/auth/logout', {
-          method: 'POST'
+          method: 'POST',
+          body: JSON.stringify({ refreshToken: this.tokens.refreshToken || undefined }),
+          headers: { 'Content-Type': 'application/json' }
         })
       } catch (error) {
         // Continue with logout even if API call fails

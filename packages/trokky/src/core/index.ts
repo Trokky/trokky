@@ -29,7 +29,8 @@ export { DocumentValidator } from './validation/validator.js'
 
 // Security
 export { SecurityValidator } from './security/validation.js'
-export { RateLimiter, type RateLimitConfig } from './security/rate-limiter.js'
+export { RateLimiter, DEFAULT_OPERATION_LIMITS, type RateLimitConfig } from './security/rate-limiter.js'
+export { addressKey } from './security/client-address.js'
 
 // OAuth (Google)
 export {

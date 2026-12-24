@@ -37,6 +37,12 @@ export interface ProxyResponse {
 const MEDIA_PATH = /^[A-Za-z0-9_-]{1,100}\/(?:file|variants\/[A-Za-z0-9_-]{1,100})$/
 
 /**
+ * What the API says about how safe a file is to open. Dropping these would serve an uploaded SVG
+ * from the site's own origin with nothing to stop its scripts.
+ */
+const FORWARDED_HEADERS = ['Content-Disposition', 'Content-Security-Policy', 'X-Content-Type-Options']
+
+/**
  * Core proxy function that handles the actual proxying logic
  */
 export async function proxyMediaRequest(
@@ -74,6 +80,11 @@ export async function proxyMediaRequest(
       status: 200,
       headers: {
         'Content-Type': contentType,
+        // Here too, for an API older than the header
+        'X-Content-Type-Options': 'nosniff',
+        ...Object.fromEntries(
+          FORWARDED_HEADERS.map(name => [name, response.headers.get(name)]).filter(([, value]) => value)
+        ),
         'Cache-Control': cacheControl || 'public, max-age=31536000, immutable',
         ...responseHeaders
       }

@@ -18,6 +18,9 @@ import type { RateLimitReservation, RateLimitStore } from '../../core/security/r
 /** How often, at most, to delete counters from windows long past. */
 const SWEEP_INTERVAL_MS = 5 * 60 * 1000
 
+/** Rows are kept this long, or twice their window when that is longer: see rowKey() */
+const KEEP_MS = 48 * 60 * 60 * 1000
+
 export interface D1RateLimitStoreConfig {
   database: D1Database
   /** Must match the adapter's, so both see the same table. @default 'trokky_' */
@@ -33,6 +36,14 @@ export class D1RateLimitStore implements RateLimitStore {
   constructor(config: D1RateLimitStoreConfig) {
     this.db = config.database
     this.table = `${config.tablePrefix ?? 'trokky_'}rate_limits`
+  }
+
+  /**
+   * A long window is written in front of the key, where the sweep reads it (CAST takes the leading
+   * digits, 0 when there are none). Any isolate can sweep, and it may not know this counter's limit.
+   */
+  private rowKey(key: string, windowMs: number): string {
+    return windowMs * 2 > KEEP_MS ? `${windowMs}:${key}` : key
   }
 
   private async ensureTable(): Promise<void> {
@@ -65,7 +76,7 @@ export class D1RateLimitStore implements RateLimitStore {
    * we need the delta. Computing it in the same statement and reading it back is
    * how the caller learns what it actually got.
    */
-  public async reserve({ key, windowStart, want, max }: RateLimitReservation): Promise<number> {
+  public async reserve({ key, windowStart, windowMs, want, max }: RateLimitReservation): Promise<number> {
     await this.ensureTable()
 
     const initial = Math.max(0, Math.min(want, max))
@@ -86,11 +97,19 @@ export class D1RateLimitStore implements RateLimitStore {
            window_start = ?2
          RETURNING last_granted AS granted`
       )
-      .bind(key, windowStart, initial, want, max)
+      .bind(this.rowKey(key, windowMs), windowStart, initial, want, max)
       .first<{ granted: number }>()
 
-    void this.maybeSweep(windowStart)
+    void this.maybeSweep()
     return Number(row?.granted ?? 0)
+  }
+
+  public async release({ key, windowStart, windowMs }: Pick<RateLimitReservation, 'key' | 'windowStart' | 'windowMs'>): Promise<void> {
+    await this.ensureTable()
+    await this.db
+      .prepare(`UPDATE ${this.table} SET used = MAX(0, used - 1) WHERE key = ? AND window_start = ?`)
+      .bind(this.rowKey(key, windowMs), windowStart)
+      .run()
   }
 
   /**
@@ -99,14 +118,14 @@ export class D1RateLimitStore implements RateLimitStore {
    * this table anyway, and at most once every few minutes per isolate. Nothing
    * depends on it: a stale row is overwritten by the next window's reservation.
    */
-  private async maybeSweep(windowStart: number): Promise<void> {
+  private async maybeSweep(): Promise<void> {
     const now = Date.now()
     if (now - this.lastSweep < SWEEP_INTERVAL_MS) return
     this.lastSweep = now
     try {
       await this.db
-        .prepare(`DELETE FROM ${this.table} WHERE window_start < ?`)
-        .bind(windowStart - SWEEP_INTERVAL_MS)
+        .prepare(`DELETE FROM ${this.table} WHERE window_start < ?1 - MAX(?2, 2 * CAST(key AS INTEGER))`)
+        .bind(now, KEEP_MS)
         .run()
     } catch {
       // Best effort by design; a failed sweep must never fail a request.

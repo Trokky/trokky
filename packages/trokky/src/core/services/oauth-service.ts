@@ -1,3 +1,4 @@
+import { generateRandomHex } from '../utils/universal-crypto.js'
 import { InvalidInputError } from '../errors/index.js'
 import type { TrokkyLogger } from '../utils/logger.js'
 import type { AuditEvent } from '../core/engine.js'
@@ -29,7 +30,7 @@ export interface OAuthServiceDependencies {
   issueFullTokens: (user: User, options?: { rememberMe?: boolean }) => Promise<AuthenticationSuccessResult>
   generateMFAPendingToken: (user: User, methods: MFAMethodType[]) => Promise<string>
   generateMFASetupToken: (user: User, allowedMethods: MFAMethodType[]) => Promise<string>
-  generateAuthToken: (user: User, expiresIn?: string, rememberMe?: boolean) => Promise<string>
+  generateAuthToken: (user: User, expiresIn?: string, rememberMe?: boolean, sessionId?: string) => Promise<string>
   verifyAuthToken: (token: string) => Promise<UserSession | null>
 }
 
@@ -253,11 +254,13 @@ export class OAuthService {
       const tokenExpiresIn = securityConfig?.accessTokenTtl || '2h'
       const refreshTokenExpiresIn = securityConfig?.refreshTokenTtl || '7d'
 
-      const token = await this.deps.generateAuthToken(user, tokenExpiresIn, false)
+      const sessionId = generateRandomHex(16)
+      const token = await this.deps.generateAuthToken(user, tokenExpiresIn, false, sessionId)
       const refreshToken = await this.deps.generateAuthToken(
         user,
         refreshTokenExpiresIn,
-        false
+        false,
+        sessionId
       )
 
       // Log successful login

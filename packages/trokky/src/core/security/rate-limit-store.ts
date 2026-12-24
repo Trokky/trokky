@@ -29,6 +29,12 @@ export interface RateLimitStore {
    * two callers reserving at once must not both receive the last unit.
    */
   reserve(request: RateLimitReservation): Promise<number>
+
+  /**
+   * Give one unit back to a window, never below zero. Optional: it is how a limit on wrong
+   * passwords leaves right ones out. Without it every attempt counts.
+   */
+  release?(request: Pick<RateLimitReservation, 'key' | 'windowStart' | 'windowMs'>): Promise<void>
 }
 
 export interface RateLimitReservation {
@@ -49,14 +55,16 @@ export interface RateLimitReservation {
  * which is every Node deployment. It is the default for that reason.
  */
 export class MemoryRateLimitStore implements RateLimitStore {
-  private readonly counts = new Map<string, { used: number; windowStart: number }>()
+  private readonly counts = new Map<string, { used: number; windowStart: number; windowMs: number }>()
+  private lastSweep = 0
 
-  public async reserve({ key, windowStart, want, max }: RateLimitReservation): Promise<number> {
+  public async reserve({ key, windowStart, windowMs, want, max }: RateLimitReservation): Promise<number> {
+    this.sweep()
     const current = this.counts.get(key)
 
     if (!current || current.windowStart < windowStart) {
       const granted = Math.min(want, max)
-      this.counts.set(key, { used: granted, windowStart })
+      this.counts.set(key, { used: granted, windowStart, windowMs })
       return granted
     }
 
@@ -65,11 +73,25 @@ export class MemoryRateLimitStore implements RateLimitStore {
     return granted
   }
 
+  public async release({ key, windowStart }: Pick<RateLimitReservation, 'key' | 'windowStart' | 'windowMs'>): Promise<void> {
+    const current = this.counts.get(key)
+    if (current?.windowStart === windowStart && current.used > 0) current.used -= 1
+  }
+
+  /**
+   * Keys can hold what a visitor sent (an address, a user name), so the map would grow with every
+   * new one. Driven by a request at most once a minute: nothing here needs a timer.
+   */
+  private sweep(now = Date.now()): void {
+    if (now - this.lastSweep < 60_000) return
+    this.lastSweep = now
+    this.cleanup(0, now)
+  }
+
   /** Drop counters for windows that are well past. */
   public cleanup(windowMs: number, now = Date.now()): void {
-    const cutoff = now - windowMs * 2
     for (const [key, value] of this.counts.entries()) {
-      if (value.windowStart < cutoff) {
+      if (value.windowStart < now - Math.max(windowMs, value.windowMs) * 2) {
         this.counts.delete(key)
       }
     }
