@@ -488,6 +488,13 @@ export interface DataStorageAdapter {
   // ==========================================================================
   
   /**
+   * Resolves once the storage can be used, however long its server takes to answer. The server
+   * waits for it before it accepts requests. Leave it out when there is nothing to wait for.
+   * @throws Error if the storage refuses the connection for good
+   */
+  waitUntilReady?(): Promise<void>
+
+  /**
    * Health check for the data storage system
    * @returns True if storage is healthy and accessible
    * @throws Error if storage is unhealthy
