@@ -35,6 +35,8 @@ export interface MFAServiceDependencies {
   reserveMFAAttempt: (user: User) => Promise<() => Promise<void>>
   /** True the first time only: see RateLimiter.claimOnce */
   claimOnce: (operation: string, key: string, windowMs: number, at?: number) => Promise<boolean>
+  /** Undo a claim whose use failed */
+  releaseClaim: (operation: string, key: string, windowMs: number, at?: number) => Promise<void>
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000
@@ -221,6 +223,10 @@ export class MFAService {
     enabled: boolean
     backupCodes?: string[]
   }> {
+    return this.inTurn(userId, () => this.enableTOTP(userId, code))
+  }
+
+  private async enableTOTP(userId: string, code: string): Promise<{ enabled: boolean; backupCodes?: string[] }> {
     const user = await this.deps.getUser(userId)
     if (!user) {
       throw new InvalidInputError('User not found', 'userId')
@@ -350,6 +356,10 @@ export class MFAService {
     enabled: boolean
     backupCodes?: string[]
   }> {
+    return this.inTurn(userId, () => this.enableEmailOTP(userId, code))
+  }
+
+  private async enableEmailOTP(userId: string, code: string): Promise<{ enabled: boolean; backupCodes?: string[] }> {
     const user = await this.deps.getUser(userId)
     if (!user) {
       throw new InvalidInputError('User not found', 'userId')
@@ -389,6 +399,10 @@ export class MFAService {
       )
     }
 
+    // The turn holds in this process; the claim, wherever the counters are shared
+    if (!(await this.claimEmailCode(userId, storedOTP))) {
+      throw new InvalidInputError('Invalid code. Please request a new one.', 'code')
+    }
     await attemptWasRight()
 
     // Create verified email MFA method
@@ -433,22 +447,34 @@ export class MFAService {
     return { enabled: true, backupCodes }
   }
 
-  /** Backup codes being spent, by user */
-  private readonly spending = new Map<string, Promise<unknown>>()
+  /** Changes under way, by user */
+  private readonly turns = new Map<string, Promise<unknown>>()
 
   /**
-   * Take a backup code off the user's list, if it is on it. One at a time for each user: the list
-   * is read and written whole, and two at once would each put the other's used code back.
+   * One change at a time for each user. A user's methods, codes and pending code are read and
+   * written whole: two at once would each undo the other, or both hand out backup codes.
    */
-  public async spendBackupCode(userId: string, code: string): Promise<{ valid: boolean; remainingCodes: string[] }> {
-    const previous = this.spending.get(userId) ?? Promise.resolve()
-    const turn = previous.catch(() => undefined).then(() => this.takeBackupCode(userId, code))
-    this.spending.set(userId, turn)
+  private async inTurn<T>(userId: string, change: () => Promise<T>): Promise<T> {
+    const previous = this.turns.get(userId) ?? Promise.resolve()
+    const turn = previous.catch(() => undefined).then(change)
+    this.turns.set(userId, turn)
     try {
       return await turn
     } finally {
-      if (this.spending.get(userId) === turn) this.spending.delete(userId)
+      if (this.turns.get(userId) === turn) this.turns.delete(userId)
     }
+  }
+
+  /** Take a backup code off the user's list, if it is on it */
+  public async spendBackupCode(userId: string, code: string): Promise<{ valid: boolean; remainingCodes: string[] }> {
+    return this.inTurn(userId, () => this.takeBackupCode(userId, code))
+  }
+
+  /** Whether an emailed code, already found right, was not used before. Counted at the time it was made. */
+  private claimEmailCode(userId: string, stored: StoredEmailOTP): Promise<boolean> {
+    return this.deps.claimOnce(
+      'mfa-email', `${userId}:${stored.createdAt}:${stored.codeHash}`, DAY_MS, Date.parse(stored.createdAt) || 0
+    )
   }
 
   private async takeBackupCode(userId: string, code: string): Promise<{ valid: boolean; remainingCodes: string[] }> {
@@ -460,11 +486,18 @@ export class MFAService {
     if (!result.valid) return result
     // For other processes sharing the counters: one may write its older list back over this one,
     // so the code stays spent for good, not only while both are at it
-    if (!(await this.deps.claimOnce('mfa-backup', `${userId}:${totpService.hashBackupCode(code)}`, CENTURY_MS, 0))) {
+    const claim = ['mfa-backup', `${userId}:${totpService.hashBackupCode(code)}`, CENTURY_MS, 0] as const
+    if (!(await this.deps.claimOnce(...claim))) {
       return { valid: false, remainingCodes: result.remainingCodes }
     }
 
-    await this.deps.updateUser(userId, { mfa: { ...user.mfa, backupCodes: result.remainingCodes } } as UpdateUserData)
+    try {
+      await this.deps.updateUser(userId, { mfa: { ...user.mfa, backupCodes: result.remainingCodes } } as UpdateUserData)
+    } catch (error) {
+      // Not used after all: it opens nothing, and the person can try it again
+      await this.deps.releaseClaim(...claim)
+      throw error
+    }
     this.deps.logger.info('Backup code used', { userId, remainingCodes: result.remainingCodes.length })
     return result
   }
@@ -494,7 +527,10 @@ export class MFAService {
     }
 
     const attemptWasRight = await this.deps.reserveMFAAttempt(user)
-    const valid = await this.checkMFACode(user, code, method)
+    // An emailed code is stored with its count of wrong tries, both rewritten here: read it in turn
+    const valid = method === 'email'
+      ? await this.inTurn(userId, async () => this.checkMFACode((await this.deps.getUser(userId)) ?? user, code, method))
+      : await this.checkMFACode(user, code, method)
     if (valid) await attemptWasRight()
     return valid
   }
@@ -529,7 +565,7 @@ export class MFAService {
       const emailService = this.getEmailOTPService()
       const result = emailService.verifyCode(code, storedOTP)
 
-      if (result.valid && !(await this.deps.claimOnce('mfa-email', `${userId}:${storedOTP.createdAt}:${storedOTP.codeHash}`, DAY_MS))) {
+      if (result.valid && !(await this.claimEmailCode(userId, storedOTP))) {
         return false
       }
 
@@ -722,6 +758,10 @@ export class MFAService {
    * Requires password verification
    */
   public async regenerateBackupCodes(userId: string, password: string): Promise<string[]> {
+    return this.inTurn(userId, () => this.replaceBackupCodes(userId, password))
+  }
+
+  private async replaceBackupCodes(userId: string, password: string): Promise<string[]> {
     const user = await this.deps.getUser(userId)
     if (!user) {
       throw new InvalidInputError('User not found', 'userId')

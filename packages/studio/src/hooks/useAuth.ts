@@ -128,9 +128,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
    * `/auth/refresh` round trip.
    */
   const refreshSession = useCallback(async (): Promise<boolean> => {
+    const signIn = authStore.getSignIn()
     const session = await authStore.refresh()
 
     if (!session) {
+      // Somebody signed in while an older session failed to renew: theirs goes on
+      if (signIn !== authStore.getSignIn() && authStore.getToken()) return false
       logger.warn('Session refresh failed, ending session')
       endSession()
       return false

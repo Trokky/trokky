@@ -169,13 +169,16 @@ describe('D1RateLimitStore', () => {
       const weekly = { key: 'weekly', windowStart, windowMs: 7 * day, want: 1, max: 1 }
       expect(await store.reserve(weekly)).toBe(1)
       await store.reserve({ key: 'minute', windowStart, windowMs: 60_000, want: 1, max: 1 })
+      // A site's own keys may start with a number: it is not a window
+      await store.reserve({ key: '1700000000000:custom', windowStart, windowMs: 60_000, want: 1, max: 1 })
 
       vi.setSystemTime(windowStart + 5 * day)
       const other = new D1RateLimitStore({ database })
       await other.reserve({ key: 'now', windowStart: Date.now(), windowMs: 60_000, want: 1, max: 1 })
       const keys = async (): Promise<string[]> =>
         (await database.prepare('SELECT key FROM trokky_rate_limits').all<{ key: string }>()).results.map(({ key }) => key)
-      await vi.waitFor(async () => expect(await keys()).not.toContain('minute'))
+      await vi.waitFor(async () => expect(await keys()).toEqual(expect.not.arrayContaining(['minute', '1700000000000:custom'])))
+      expect((await keys()).some((key) => /^(minute|1700000000000:custom)$/.test(key))).toBe(false)
       expect(await other.reserve(weekly)).toBe(0)
       await store.release(weekly)
       expect(await other.reserve(weekly)).toBe(1)

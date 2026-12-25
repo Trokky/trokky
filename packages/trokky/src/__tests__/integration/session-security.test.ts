@@ -107,13 +107,24 @@ describe.each(storages)('sessions and guessing limits on %s', (_name, openStorag
   let routes: TrokkyRoutes
   let userId: string
 
-  const newCore = (security?: TrokkyConfig['security']): TrokkyCore =>
+  /** The code in the last email the core asked to send */
+  const emailedCodes = (engine: TrokkyCore): string[] => {
+    const codes: string[] = []
+    vi.spyOn(engine.getEventBus(), 'emitEvent').mockImplementation(async (event) => {
+      const { otpCode } = event.data as { otpCode?: string }
+      if (otpCode) codes.push(otpCode)
+      return 'event'
+    })
+    return codes
+  }
+
+  const newCore = (security?: TrokkyConfig['security'], enableEvents = false): TrokkyCore =>
     new TrokkyCore(
       { storage: { adapter: 'test', options: {} }, schemas: testSchemas, security },
       { data: storage.adapter, media: new MemoryMediaAdapter() },
       {
         jwtSecret: TEST_JWT_SECRET,
-        enableEvents: false,
+        enableEvents,
         cryptoAdapter: new WebCryptoAdapter({ pbkdf2Iterations: 1000 }),
         rateLimiter: storage.rateLimiter,
       }
@@ -232,6 +243,14 @@ describe.each(storages)('sessions and guessing limits on %s', (_name, openStorag
       for (let i = 0; i < 20; i++) expect((await attempt(i, '198.51.100.9')).status).toBe(400)
       expect((await attempt(20, '198.51.100.9')).status).toBe(429)
       expect((await attempt(21, '198.51.100.10')).status).toBe(400)
+
+      // Checking a link and using it look the same thing up, and share the budget
+      const check = (ip: string): Promise<HttpResponse> => send('/auth/verify-reset-token', { token: 'not-a-real-token' }, { to, ip })
+      const refused = await check('198.51.100.9')
+      expect(refused.status).toBe(429)
+      expect(refused.headers['Retry-After']).toBeDefined()
+      for (let i = 0; i < 19; i++) expect((await check('198.51.100.10')).status).toBe(200)
+      expect((await attempt(22, '198.51.100.10')).status).toBe(429)
     }, 30_000)
 
     it('should limit guesses at the password behind an open session, wherever it is asked', async () => {
@@ -281,6 +300,39 @@ describe.each(storages)('sessions and guessing limits on %s', (_name, openStorag
       await send('/auth/logout', undefined, { token: session.token })
       vi.setSystemTime(Date.now() + 29.9 * 24 * 60 * 60 * 1000)
       expect(await renews(session)).toBeNull()
+    })
+
+    it('should keep a session ended that was started when tokens lasted longer', async () => {
+      const long = newRoutes(newCore({ tokens: { accessTokenTtl: '2h', refreshTokenTtl: '60d' } }))
+      const session = data<Tokens>(await send('/auth/login', { username: 'marie', password: PASSWORD }, { to: long }))
+      const renewed = data<Tokens>(await send('/auth/refresh', { refreshToken: session.refreshToken }))
+      // Signed out with the short access token alone, on default settings
+      expect((await send('/auth/logout', undefined, { token: renewed.token })).status).toBe(200)
+      vi.setSystemTime(Date.now() + 59 * 24 * 60 * 60 * 1000)
+      expect(await renews(session)).toBeNull()
+    })
+
+    it('should stay signed out when the session id is presented as another kind of sign-in', async () => {
+      const session = data<Tokens>(await send('/auth/login', { username: 'marie', password: PASSWORD }))
+      expect((await send('/auth/logout', undefined, { token: session.token })).status).toBe(200)
+      const { sid } = JSON.parse(Buffer.from(session.token.split('.')[1], 'base64url').toString()) as { sid: string }
+      for (const kind of ['oauth', 'passkey', 'mfa_challenge', 'oauth2_code', 'oauth2_device'] as const) {
+        expect(await storage.adapter.consumeAuthFlowState!(sid, kind)).toBeNull()
+      }
+      expect(await core.verifyAuthToken(session.token)).toBeNull()
+      expect(await renews(session)).toBeNull()
+    })
+
+    it('should not shorten how long a session is remembered as ended', async () => {
+      const crypto = new WebCryptoAdapter()
+      const claims = { userId, username: 'marie', role: 'admin', permissions: [], sid: 'f'.repeat(32) }
+      const [long, short] = await Promise.all([90, 1].map((days) => crypto.generateJWT(
+        { ...claims, sml: days * 24 * 60 * 60 * 1000 }, TEST_JWT_SECRET, { expiresIn: '1h' }
+      )))
+      await core.revokeSession(long)
+      await core.revokeSession(short)
+      const state = await storage.adapter.getAuthFlowState!(claims.sid, 'session_revoked')
+      expect(new Date(state!.expiresAt).getTime()).toBeGreaterThan(Date.now() + 89 * 24 * 60 * 60 * 1000)
     })
 
     it('should answer a sign-out without a usable token, and refuse a token from before sessions could end', async () => {
@@ -403,12 +455,12 @@ describe.each(storages)('sessions and guessing limits on %s', (_name, openStorag
     })
 
     it('should not count right codes', async () => {
-      // A code each half minute, so that twelve fall in one window
-      for (let i = 0; i < 9; i++) {
+      for (const code of backupCodes) expect((await answerBackup(await challenge(), code)).status).toBe(200)
+      // A code each half minute, so that all fall in one window
+      for (let i = 0; i < 11; i++) {
         expect((await answer(await challenge(), codeNow())).status).toBe(200)
         vi.setSystemTime(Date.now() + 30_000)
       }
-      for (const code of backupCodes.slice(0, 3)) expect((await answerBackup(await challenge(), code)).status).toBe(200)
     }, 30_000)
 
     it('should open one session per challenge', async () => {
@@ -436,6 +488,15 @@ describe.each(storages)('sessions and guessing limits on %s', (_name, openStorag
       vi.setSystemTime(Date.now() + 48 * 60 * 60 * 1000)
       expect((await answerBackup(await challenge(), backupCodes[0])).status).toBe(401)
       expect((await answerBackup(await challenge(), backupCodes[1])).status).toBe(401)
+    })
+
+    it('should give a backup code back when storage fails before it opened anything', async () => {
+      const mfaToken = await challenge()
+      const saveUser = vi.spyOn(storage.adapter, 'saveUser').mockRejectedValueOnce(new Error('storage is down'))
+      expect((await answerBackup(mfaToken, backupCodes[0])).status).toBe(500)
+      saveUser.mockRestore()
+      expect((await answerBackup(mfaToken, backupCodes[0])).status).toBe(200)
+      expect((await answerBackup(await challenge(), backupCodes[0])).status).toBe(401)
     })
 
     it('should keep a code spent when another process writes an older list back', async () => {
@@ -517,6 +578,34 @@ describe.each(storages)('sessions and guessing limits on %s', (_name, openStorag
       expect((await init(unspent)).status).toBe(401)
       expect((await core.getUser(userId))!.mfa!.enabled).toBe(true)
       expect(await core.completeMFASetupAndLogin(setupToken)).toBeNull()
+    })
+
+    it('should enrol once when two right codes arrive together, with backup codes that work', async () => {
+      const engine = newCore(undefined, true)
+      const codes = emailedCodes(engine)
+      await engine.initializeEmailOTPSetup(userId)
+      const results = await Promise.allSettled([1, 2].map(() => engine.verifyAndEnableEmailOTP(userId, codes[0])))
+      const enabled = results.flatMap((result) => (result.status === 'fulfilled' ? [result.value] : []))
+      expect(enabled).toHaveLength(1)
+      expect((await engine.verifyBackupCode(userId, enabled[0].backupCodes![0])).valid).toBe(true)
+    })
+
+    it('should use an emailed code once, across midnight and an older copy of the account written back', async () => {
+      vi.setSystemTime(new Date(new Date().toISOString().slice(0, 10) + 'T23:58:00Z'))
+      const engine = newCore(undefined, true)
+      const codes = emailedCodes(engine)
+      await engine.initializeEmailOTPSetup(userId)
+      const pending = (await engine.getUser(userId))!
+      await engine.verifyAndEnableEmailOTP(userId, codes[0])
+      await engine.sendMFAEmailOTP(userId)
+      const stored = (await engine.getUser(userId))!
+      expect(await engine.verifyMFACode(userId, codes[1], 'email')).toBe(true)
+
+      vi.setSystemTime(Date.now() + 4 * 60 * 1000)
+      await engine.updateUser(userId, { preferences: stored.preferences })
+      expect(await engine.verifyMFACode(userId, codes[1], 'email')).toBe(false)
+      await engine.updateUser(userId, { preferences: pending.preferences })
+      await expect(engine.verifyAndEnableEmailOTP(userId, codes[0])).rejects.toThrow('Invalid code')
     })
 
     it('should limit guesses at an emailed enrolment code, and the emails', async () => {

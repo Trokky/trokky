@@ -1070,6 +1070,14 @@ export class FilesystemDataAdapter implements DataStorageAdapter {
 
   public async saveAuthFlowState(state: AuthFlowState): Promise<void> {
     SecurityValidator.validateDocumentId(state.id)
+    return this.withUserLock(`auth-flow:${state.id}`, () => this.writeAuthFlowState(state))
+  }
+
+  private async writeAuthFlowState(state: AuthFlowState): Promise<void> {
+    if (state.kind === 'session_revoked' || state.kind === 'oauth2_grant_revoked') {
+      const earlier = await this.readAuthFlowState(state.id, state.kind)
+      if (earlier && new Date(earlier.expiresAt).getTime() >= new Date(state.expiresAt).getTime()) return
+    }
 
     // These hold PKCE verifiers and WebAuthn challenges, so they get private
     // permissions rather than the adapter's defaults, which leave files
@@ -1111,6 +1119,10 @@ export class FilesystemDataAdapter implements DataStorageAdapter {
   ): Promise<AuthFlowState | null> {
     SecurityValidator.validateDocumentId(id)
 
+    // Looked at before it is claimed: asking for one kind must not destroy a record of another.
+    // Whoever holds a token can read its session id, and would undo the sign-out with it.
+    if (!(await this.readAuthFlowState(id, kind))) return null
+
     const statePath = this.getAuthFlowStatePath(id)
     // rename is atomic within a filesystem, so exactly one caller can claim the
     // file. Reading and then unlinking would let two concurrent callbacks both
@@ -1128,8 +1140,7 @@ export class FilesystemDataAdapter implements DataStorageAdapter {
       const content = await fs.readFile(claimedPath, 'utf-8')
       const state = JSON.parse(content) as AuthFlowState
 
-      // Checked after claiming so the record is consumed either way: a wrong
-      // kind or an expired state is spent, not left for a retry.
+      // Again, for what was claimed: it may have expired since
       if (state.kind !== kind) return null
       const expiresAt = new Date(state.expiresAt).getTime()
       if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) return null
@@ -1169,6 +1180,16 @@ export class FilesystemDataAdapter implements DataStorageAdapter {
     }
 
     return removed
+  }
+
+  /** A usable state of this kind; a file that cannot be parsed counts as none */
+  private async readAuthFlowState(id: string, kind: AuthFlowState['kind']): Promise<AuthFlowState | null> {
+    try {
+      return await this.getAuthFlowState(id, kind)
+    } catch (error) {
+      if (error instanceof SyntaxError) return null
+      throw error
+    }
   }
 
   private getAuthFlowStatePath(id: string): string {

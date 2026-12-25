@@ -279,10 +279,7 @@ export async function resetPassword(
     const { validateCaptcha, getClientIp } = await import('./captcha.js')
     await validateCaptcha(core, body.captchaToken, getClientIp(req), 'passwordResetVerify')
 
-    // Rate limiting: Limit password reset verification attempts
-    // Prevents brute-force token guessing
-    const address = addressKey(req.ip)
-    if (address) await core.checkRateLimit('password-reset-verify', { address })
+    await limitTokenChecks(core, req)
 
     logger.info('Password reset attempt')
 
@@ -374,6 +371,12 @@ export async function resetPassword(
   }
 }
 
+/** One budget for both routes that look a reset token up: each reads the list of users */
+async function limitTokenChecks(core: TrokkyCore, req: HttpRequest): Promise<void> {
+  const address = addressKey(req.ip)
+  if (address) await core.checkRateLimit('password-reset-verify', { address })
+}
+
 /**
  * POST /auth/verify-reset-token
  * Verify if a reset token is valid (for frontend validation)
@@ -388,6 +391,8 @@ export async function verifyResetToken(
     if (!body.token) {
       throw new InvalidInputError('Reset token is required', 'token')
     }
+
+    await limitTokenChecks(core, req)
 
     // Hash the provided token
     const hashedToken = await hashResetToken(body.token)
@@ -419,6 +424,14 @@ export async function verifyResetToken(
       },
     }
   } catch (error) {
+    if (error instanceof RateLimitError) {
+      return {
+        status: 429,
+        headers: retryAfterHeader(error),
+        body: { success: false, error: { message: error.message } },
+      }
+    }
+
     logger.error('Failed to verify reset token', error)
 
     return {

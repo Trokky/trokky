@@ -8,12 +8,17 @@ import '../../adapters/filesystem-data/index.js'
 import '../../adapters/filesystem-media/index.js'
 import { addressKey } from '../../core/security/client-address.js'
 import { lifetimeMs } from '../../core/security/session.js'
+import { clearFallbackAuthFlowStates, consumeAuthFlowState, getAuthFlowState, saveAuthFlowState } from '../../core/security/auth-flow-store.js'
 import { MemoryRateLimitStore, RateLimiter } from '../../core/security/rate-limiter.js'
 import { CaptchaService } from '../../core/services/captcha-service.js'
 import type { TrokkyConfig as CoreConfig } from '../../core/types/index.js'
 import type { TrokkyLogger } from '../../core/utils/logger.js'
+import { TrokkyCore } from '../../core/index.js'
 import { withDefaults } from '../../integrations/express/config.js'
 import { TrokkyExpress } from '../../integrations/express/index.js'
+import type { AuthFlowState } from '../../core/types/storage-adapters.js'
+import type { StorageAdapter } from '../../core/types/index.js'
+import { MemoryDataAdapter, MemoryMediaAdapter, TEST_JWT_SECRET, testSchemas } from '../helpers/test-helpers.js'
 
 afterEach(() => { vi.useRealTimers() })
 
@@ -191,5 +196,70 @@ describe('security.rateLimit in the Express config', () => {
     await expect(core.checkRateLimit('export')).rejects.toThrow(/Rate limit/)
     await core.checkRateLimit('search')
     await expect(core.checkRateLimit('search')).rejects.toThrow(/Rate limit/)
+  })
+})
+
+describe('ended sessions on a unified storage adapter', () => {
+  const build = (flows: boolean | 'without read') => {
+    const states = new Map<string, AuthFlowState>()
+    const methods = {
+      saveAuthFlowState: async (state: AuthFlowState) => {
+        await new Promise((resolve) => setImmediate(resolve))
+        states.set(state.id, state)
+      },
+      getAuthFlowState: async (id: string) => states.get(id) ?? null,
+      consumeAuthFlowState: async (id: string) => {
+        const state = states.get(id) ?? null
+        states.delete(id)
+        return state
+      },
+    }
+    if (flows === 'without read') delete (methods as Partial<typeof methods>).getAuthFlowState
+    const data = new MemoryDataAdapter()
+    const media = new MemoryMediaAdapter()
+    const storage = new Proxy({} as StorageAdapter, {
+      get: (_, name: string) => {
+        if (flows && name in methods) return methods[name as keyof typeof methods]
+        const owner = [data, media].find((adapter) => name in adapter) as Record<string, unknown> | undefined
+        const value = owner?.[name]
+        return typeof value === 'function' ? value.bind(owner) : value
+      },
+    })
+    return () => new TrokkyCore({ storage: { adapter: 'memory', options: {} }, schemas: testSchemas }, storage, {
+      jwtSecret: TEST_JWT_SECRET, enableEvents: false,
+    })
+  }
+  const signedOut = async (start: () => TrokkyCore): Promise<string> => {
+    const core = start()
+    const user = await core.createUser({ username: 'marie', email: 'm@example.com', password: 'Correct-horse-9-battery', firstName: 'M', lastName: 'K', role: 'editor' })
+    const token = await core.generateAuthToken(user)
+    expect(await core.verifyAuthToken(token)).not.toBeNull()
+    await core.revokeSession(token)
+    return token
+  }
+
+  it('should be remembered by the adapter when it can', async () => {
+    const start = build(true)
+    const token = await signedOut(start)
+    clearFallbackAuthFlowStates() // as after a restart
+    expect(await start().verifyAuthToken(token)).toBeNull()
+  })
+
+  it('should not be undone or shortened through the record kept in this process', async () => {
+    const at = (days: number): string => new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString()
+    const ended = { id: 'ended', kind: 'session_revoked' as const, data: {} }
+    const later = at(61)
+    await saveAuthFlowState(null, { ...ended, expiresAt: later })
+    await saveAuthFlowState(null, { ...ended, expiresAt: at(31) })
+    expect(await consumeAuthFlowState(null, 'ended', 'passkey')).toBeNull()
+    expect((await getAuthFlowState(null, 'ended', 'session_revoked'))?.expiresAt).toBe(later)
+  })
+
+  it.each([false, 'without read'] as const)('should hold for every request in this process otherwise (%s)', async (flows) => {
+    const start = build(flows)
+    const token = await signedOut(start)
+    const core = start()
+    expect(await Promise.all(Array.from({ length: 5 }, () => core.verifyAuthToken(token)))).toEqual(Array(5).fill(null))
+    expect(vi.mocked(console.warn).mock.calls.flat().some((line) => String(line).includes('signing out is remembered by this process only'))).toBe(true)
   })
 })

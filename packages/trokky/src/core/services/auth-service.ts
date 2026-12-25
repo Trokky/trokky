@@ -163,10 +163,15 @@ export class AuthService {
     user: User,
     expiresIn: string = '24h',
     rememberMe?: boolean,
-    sessionId: string = generateRandomHex(16)
+    sessionId: string = generateRandomHex(16),
+    longestLifetimeMs: number = lifetimeMs(expiresIn)
   ): Promise<string> {
-    const payload: Omit<UserSession, 'loginAt' | 'expiresAt'> & { rememberMe?: boolean; sid: string; pwd: string } = {
+    const payload: Omit<UserSession, 'loginAt' | 'expiresAt'> &
+      { rememberMe?: boolean; sid: string; sml: number; pwd: string } = {
       sid: sessionId,
+      // How long any token of this session may last: what ending it has to outlive, whatever the
+      // settings say by then
+      sml: longestLifetimeMs,
       pwd: await this.fingerprintOf(user),
       userId: user.id,
       username: user.username,
@@ -534,14 +539,16 @@ export class AuthService {
   private async issueTokenPair(
     user: User,
     rememberMe?: boolean,
-    sessionId: string = generateRandomHex(16)
+    sessionId: string = generateRandomHex(16),
+    earlierLifetimeMs = 0
   ): Promise<{ token: string; refreshToken: string; expiresAt: string }> {
     const ttl = this.deps.config.security?.tokens
     const accessTtl = rememberMe ? (ttl?.rememberMeTtl || '7d') : (ttl?.accessTokenTtl || '2h')
     const refreshTtl = rememberMe ? REMEMBERED_REFRESH_TTL : (ttl?.refreshTokenTtl || '7d')
 
-    const token = await this.generateAuthToken(user, accessTtl, rememberMe, sessionId)
-    const refreshToken = await this.generateAuthToken(user, refreshTtl, rememberMe, sessionId)
+    const longest = Math.max(earlierLifetimeMs, lifetimeMs(accessTtl), lifetimeMs(refreshTtl))
+    const token = await this.generateAuthToken(user, accessTtl, rememberMe, sessionId, longest)
+    const refreshToken = await this.generateAuthToken(user, refreshTtl, rememberMe, sessionId, longest)
     const decoded = await this.deps.cryptoAdapter.verifyJWT(token, this.deps.jwtSecret)
     const expiresAt = new Date(decoded?.exp ? decoded.exp * 1000 : Date.now() + 2 * 60 * 60 * 1000).toISOString()
     return { token, refreshToken, expiresAt }
@@ -572,13 +579,18 @@ export class AuthService {
     const longest = Math.max(
       ...[REMEMBERED_REFRESH_TTL, ttl?.accessTokenTtl, ttl?.refreshTokenTtl, ttl?.rememberMeTtl]
         .map(lifetimeMs),
+      typeof decoded.sml === 'number' ? decoded.sml : 0,
       decoded.exp ? decoded.exp * 1000 - Date.now() : 0
     )
+    const expiresAt = Date.now() + longest + DAY_MS
+    // Ended before, for longer: leave that
+    const earlier = await this.deps.flowStates.get(decoded.sid, 'session_revoked')
+    if (earlier && new Date(earlier.expiresAt).getTime() >= expiresAt) return true
     await this.deps.flowStates.save({
       id: decoded.sid,
       kind: 'session_revoked',
       data: {},
-      expiresAt: new Date(Date.now() + longest + DAY_MS).toISOString()
+      expiresAt: new Date(expiresAt).toISOString()
     })
     return true
   }
@@ -805,7 +817,8 @@ export class AuthService {
     }
 
     // Same session, same "stay signed in"
-    const tokens = await this.issueTokenPair(user, decoded.rememberMe === true, decoded.sid as string)
+    const tokens = await this.issueTokenPair(user, decoded.rememberMe === true, decoded.sid as string,
+      typeof decoded.sml === 'number' ? decoded.sml : 0)
     return { ...tokens, user }
   }
 }

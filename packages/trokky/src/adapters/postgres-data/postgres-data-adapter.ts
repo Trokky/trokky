@@ -1787,10 +1787,15 @@ export class PostgresDataAdapter implements DataStorageAdapter {
   async saveAuthFlowState(state: AuthFlowState): Promise<void> {
     SecurityValidator.validateDocumentId(state.id)
     await this.query(
-      `INSERT INTO ${this.tableName('auth_flow_state')} (id, kind, data, expires_at)
+      `INSERT INTO ${this.tableName('auth_flow_state')} AS stored (id, kind, data, expires_at)
        VALUES ($1, $2, $3, $4)
        ON CONFLICT (id) DO UPDATE SET
-         kind = EXCLUDED.kind, data = EXCLUDED.data, expires_at = EXCLUDED.expires_at`,
+         kind = EXCLUDED.kind, data = EXCLUDED.data,
+         expires_at = CASE
+           WHEN stored.kind = EXCLUDED.kind AND EXCLUDED.kind IN ('session_revoked', 'oauth2_grant_revoked')
+             THEN GREATEST(stored.expires_at, EXCLUDED.expires_at)
+           ELSE EXCLUDED.expires_at
+         END`,
       [state.id, state.kind, JSON.stringify(state.data ?? {}), state.expiresAt]
     )
   }

@@ -92,6 +92,7 @@ import { DocumentService, type SaveDocumentOptions } from '../services/document-
 import { MediaService } from '../services/media-service.js'
 import { CaptchaService } from '../services/captcha-service.js'
 import { OAuth2ServerService, type OAuth2Grant } from '../services/oauth2-server-service.js'
+import type { AuthFlowState } from '../types/storage-adapters.js'
 import { saveAuthFlowState, getAuthFlowState, consumeAuthFlowState, sweepExpiredAuthFlowStates } from '../security/auth-flow-store.js'
 import { passwordFingerprint } from '../security/session.js'
 import { addressKey } from '../security/client-address.js'
@@ -338,6 +339,18 @@ export class TrokkyCore {
       this.eventBus = new TrokkyEventBus(eventBusConfig)
     }
     
+    // Whether a session was ended is asked on every request. An adapter that can only take a record
+    // out and put it back would answer "no" to whoever asks in between, so it is not used for that.
+    const { saveAuthFlowState: canSave, getAuthFlowState: canRead, consumeAuthFlowState: canTake } = this.dataStorage
+    const keepsEndedSessions = Boolean(canSave && canRead && canTake)
+    if (this.securityEnabled && !keepsEndedSessions) {
+      this.logger.warn(
+        'The data adapter has no saveAuthFlowState, getAuthFlowState and consumeAuthFlowState: signing out is remembered by this process only, until it restarts'
+      )
+    }
+    const flowStorage = (kind: AuthFlowState['kind']): DataStorageAdapter | null =>
+      kind === 'session_revoked' && !keepsEndedSessions ? null : this.dataStorage
+
     // Initialize extracted domain services
     this.authService = new AuthService({
       cryptoAdapter: this.cryptoAdapter,
@@ -373,9 +386,9 @@ export class TrokkyCore {
       flowStates: {
         save: async (state) => {
           sweepExpiredAuthFlowStates(this.dataStorage)
-          await saveAuthFlowState(this.dataStorage, state)
+          await saveAuthFlowState(flowStorage(state.kind), state)
         },
-        get: (id, kind) => getAuthFlowState(this.dataStorage, id, kind),
+        get: (id, kind) => getAuthFlowState(flowStorage(kind), id, kind),
         consume: (id, kind) => consumeAuthFlowState(this.dataStorage, id, kind)
       }
     })
@@ -391,7 +404,8 @@ export class TrokkyCore {
       logAuditEvent: (event) => this.logAuditEvent(event),
       getMfaIssuer: (settings) => resolveMfaIssuer(this.config, settings),
       reserveMFAAttempt: (user) => this.reserveMFAAttempt(user),
-      claimOnce: (operation, key, windowMs, at) => this.attemptLimiter.claimOnce(operation, key, windowMs, at)
+      claimOnce: (operation, key, windowMs, at) => this.attemptLimiter.claimOnce(operation, key, windowMs, at),
+      releaseClaim: (operation, key, windowMs, at) => this.attemptLimiter.releaseClaim(operation, key, windowMs, at)
     })
 
     this.trustedDeviceService = new TrustedDeviceService({
@@ -414,9 +428,7 @@ export class TrokkyCore {
       issueFullTokens: (user, tokenOptions) => this.authService.issueFullTokens(user, tokenOptions),
       generateMFAPendingToken: (user, methods) => this.authService.generateMFAPendingToken(user, methods),
       generateMFASetupToken: (user, allowedMethods) => this.authService.generateMFASetupToken(user, allowedMethods),
-      generateAuthToken: (user, expiresIn, rememberMe, sessionId) =>
-        this.authService.generateAuthToken(user, expiresIn, rememberMe, sessionId),
-      verifyAuthToken: (token) => this.authService.verifyAuthToken(token)
+      startSession: (user) => this.authService.startSession(user)
     })
 
     this.passkeyService = new PasskeyService({
@@ -665,7 +677,13 @@ export class TrokkyCore {
       
       // Utility operations
       healthCheck: storage.healthCheck.bind(storage),
-      migrate: storage.migrate?.bind(storage)
+      migrate: storage.migrate?.bind(storage),
+
+      // Sign-ins that span two requests, and ended sessions
+      saveAuthFlowState: storage.saveAuthFlowState?.bind(storage),
+      getAuthFlowState: storage.getAuthFlowState?.bind(storage),
+      consumeAuthFlowState: storage.consumeAuthFlowState?.bind(storage),
+      deleteExpiredAuthFlowStates: storage.deleteExpiredAuthFlowStates?.bind(storage)
     }
   }
 
@@ -1064,13 +1082,18 @@ export class TrokkyCore {
   }
 
   // JWT Token Management
+  /**
+   * A session token. For several tokens of one session, pass the same `sessionId` and, as
+   * `longestLifetimeMs`, the lifetime of the longest: signing out with any of them then ends all.
+   */
   public async generateAuthToken(
     user: User,
     expiresIn: string = '24h',
     rememberMe?: boolean,
-    sessionId?: string
+    sessionId?: string,
+    longestLifetimeMs?: number
   ): Promise<string> {
-    return this.authService.generateAuthToken(user, expiresIn, rememberMe, sessionId)
+    return this.authService.generateAuthToken(user, expiresIn, rememberMe, sessionId, longestLifetimeMs)
   }
 
   public async verifyAuthToken(token: string): Promise<UserSession | null> {

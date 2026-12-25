@@ -252,6 +252,31 @@ describe('401 handling in the API client', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 
+  it('never sends the request of one person again as another', async () => {
+    for (const when of ['during recovery', 'before the answer'] as const) {
+      const { client, authStore } = await freshClient()
+      authStore.persist('alice', 'alice-refresh')
+      const bobSignsIn = () => {
+        authStore.clear()
+        authStore.persist('bob', 'bob-refresh')
+      }
+      const answer = respondWith(401, { error: { message: 'expired' } })
+      const fetchMock = vi.fn(async () => {
+        if (when === 'before the answer') bobSignsIn()
+        return answer()
+      })
+      global.fetch = fetchMock as unknown as typeof fetch
+      client.onUnauthorized = vi.fn(async () => {
+        bobSignsIn()
+        return true
+      })
+
+      await expect(client.post('/collections/article', { title: 'by Alice' })).rejects.toThrow()
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+      expect(authStore.getToken()).toBe('bob')
+    }
+  })
+
   it('never asks for recovery on the auth endpoints themselves', async () => {
     const { client, authStore } = await freshClient()
     authStore.persist('stale-token', 'refresh-1')
@@ -306,6 +331,26 @@ describe('a session that ended must stay ended', () => {
       // The caller goes on with the new session instead of ending it
       expect(await pending).toEqual({ token: 'new-token', refreshToken: 'new-refresh' })
       expect(store.getTokens()).toEqual({ token: 'new-token', refreshToken: 'new-refresh' })
+    }
+  })
+
+  it('never hands the session of the person who signed in after to a refresh of the one before', async () => {
+    for (const settle of ['late success', 'refused', 'failed'] as const) {
+      const store = new AuthStore()
+      let resolve: (value: any) => void = () => {}
+      let reject: (reason?: unknown) => void = () => {}
+      store.setRefresher(() => new Promise((yes, no) => { resolve = yes; reject = no }))
+      store.persist('alice', 'alice-refresh')
+
+      const pending = store.refresh()
+      store.clear()
+      store.persist('bob', 'bob-refresh')
+      if (settle === 'late success') resolve({ token: 'alice-2', refreshToken: 'alice-refresh-2' })
+      else if (settle === 'refused') resolve(null)
+      else reject(new Error('network'))
+
+      expect(await pending).toBeNull()
+      expect(store.getTokens()).toEqual({ token: 'bob', refreshToken: 'bob-refresh' })
     }
   })
 

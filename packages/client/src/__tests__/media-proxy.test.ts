@@ -42,4 +42,31 @@ describe('logout', () => {
     expect(url).toContain('/auth/logout')
     expect(JSON.parse(init.body as string)).toEqual({ refreshToken: 'r' })
   })
+  it('should end on the server the session it renewed, and stay signed in until then', async () => {
+    const fetchMock = vi.fn(async (url: string) => new Response(
+      JSON.stringify(url.includes('/auth/refresh')
+        ? { success: true, data: { token: 'a2', refreshToken: 'r2', user: {}, expiresAt: '2030-01-01T00:00:00.000Z' } }
+        : { success: true, data: {} }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    ))
+    vi.stubGlobal('fetch', fetchMock)
+    const client = new HttpClient({ baseUrl: 'http://api.test', token: 'a', refreshToken: 'r' })
+    await client.refreshAuth()
+    expect(client.getTokens()).toEqual({ accessToken: 'a2', refreshToken: 'r2', expiresAt: Date.parse('2030-01-01T00:00:00.000Z') })
+    await client.logout()
+    const [url, init] = fetchMock.mock.calls[1] as unknown as [string, RequestInit]
+    expect(url).toContain('/auth/logout')
+    expect(JSON.parse(init.body as string)).toEqual({ refreshToken: 'r2' })
+    expect(new Headers(init.headers).get('authorization')).toBe('Bearer a2')
+  })
+  it('should end the session when only the refresh token is known', async () => {
+    const fetchMock = vi.fn(async () => new Response('{"success":true}', { status: 200, headers: { 'Content-Type': 'application/json' } }))
+    vi.stubGlobal('fetch', fetchMock)
+    const client = new HttpClient({ baseUrl: 'http://api.test', refreshToken: 'r' })
+    expect(client.isAuthenticated()).toBe(false)
+    await client.logout()
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
+    expect(url).toContain('/auth/logout')
+    expect(JSON.parse(init.body as string)).toEqual({ refreshToken: 'r' })
+  })
 })

@@ -170,6 +170,13 @@ export class RateLimiter {
     })) > 0
   }
 
+  /** Undo a claim whose use failed; the same arguments as claimOnce */
+  public async releaseClaim(operation: string, key: string, windowMs: number, at = Date.now()): Promise<void> {
+    await this.store.release?.({
+      key: `${operation}:${hashKey(key)}`, windowStart: Math.floor(at / windowMs) * windowMs, windowMs
+    })
+  }
+
   /**
    * Drop bookkeeping for windows that are well past. Only meaningful for the
    * in-memory store; a shared store expires its own rows.

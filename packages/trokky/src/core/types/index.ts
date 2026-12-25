@@ -5,7 +5,7 @@ import type {
   FieldType
 } from '../../types/index.js';
 import { CORE_FIELD_TYPES } from '../../types/index.js';
-import type { MediaListResult } from './storage-adapters.js';
+import type { AuthFlowState, MediaListResult } from './storage-adapters.js';
 import type {
   User,
   UserListOptions,
@@ -325,6 +325,12 @@ export interface StorageAdapter {
   listAppTokens?(options?: AppTokenListOptions): Promise<AppToken[]>
   deleteAppToken?(id: string): Promise<void>
   getAppTokenByHash?(hash: string): Promise<AppToken | null>
+
+  // Sign-ins that span two requests, and ended sessions: see DataStorageAdapter
+  saveAuthFlowState?(state: AuthFlowState): Promise<void>
+  getAuthFlowState?(id: string, kind: AuthFlowState['kind']): Promise<AuthFlowState | null>
+  consumeAuthFlowState?(id: string, kind: AuthFlowState['kind']): Promise<AuthFlowState | null>
+  deleteExpiredAuthFlowStates?(): Promise<number>
 
   // Utility operations
   healthCheck(): Promise<boolean>

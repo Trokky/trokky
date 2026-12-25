@@ -20,6 +20,7 @@ const SWEEP_INTERVAL_MS = 5 * 60 * 1000
 
 /** Rows are kept this long, or twice their window when that is longer: see rowKey() */
 const KEEP_MS = 48 * 60 * 60 * 1000
+const LONG_WINDOW = 'long-window:'
 
 export interface D1RateLimitStoreConfig {
   database: D1Database
@@ -39,11 +40,11 @@ export class D1RateLimitStore implements RateLimitStore {
   }
 
   /**
-   * A long window is written in front of the key, where the sweep reads it (CAST takes the leading
-   * digits, 0 when there are none). Any isolate can sweep, and it may not know this counter's limit.
+   * A long window is written in front of the key, where the sweep reads it (CAST takes the digits
+   * up to the colon). Any isolate can sweep, and it may not know this counter's limit.
    */
   private rowKey(key: string, windowMs: number): string {
-    return windowMs * 2 > KEEP_MS ? `${windowMs}:${key}` : key
+    return windowMs * 2 > KEEP_MS ? `${LONG_WINDOW}${windowMs}:${key}` : key
   }
 
   private async ensureTable(): Promise<void> {
@@ -124,7 +125,11 @@ export class D1RateLimitStore implements RateLimitStore {
     this.lastSweep = now
     try {
       await this.db
-        .prepare(`DELETE FROM ${this.table} WHERE window_start < ?1 - MAX(?2, 2 * CAST(key AS INTEGER))`)
+        .prepare(`DELETE FROM ${this.table}
+           WHERE window_start < ?1 - CASE
+             WHEN key GLOB '${LONG_WINDOW}*' THEN 2 * CAST(substr(key, ${LONG_WINDOW.length + 1}) AS INTEGER)
+             ELSE ?2
+           END`)
         .bind(now, KEEP_MS)
         .run()
     } catch {
