@@ -49,6 +49,31 @@ function jsonColumnValue(value: unknown): string | null {
 /** Advisory lock key serialising createFirstUser. Any fixed 64-bit value works. */
 const FIRST_USER_LOCK_KEY = 7207_2027
 
+// While the database can't be reached: 1 s, then twice as long each time, up to 10 s
+const FIRST_RETRY_MS = 1000
+const MAX_RETRY_MS = 10_000
+
+const UNREACHABLE_CODES = new Set([
+  'ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'ETIMEDOUT', 'EHOSTUNREACH', 'ENETUNREACH', 'ECONNRESET', 'EPIPE',
+  '57P01', // the database is shutting down
+  '57P02', // the database crashed and is recovering
+  '57P03', // the database is starting up
+  '53300', // too many connections
+])
+
+/** Whether trying again is enough: the database is not there yet, rather than refusing us */
+function isTemporary(error: unknown): boolean {
+  if (!(error instanceof Error)) return false
+  const { code, constraint, syscall } = error as { code?: unknown; constraint?: unknown; syscall?: unknown }
+  // The socket file of a database on this machine, not a missing certificate
+  if (code === 'ENOENT') return syscall === 'connect'
+  // Another server is creating the same tables right now
+  if (code === '23505' && typeof constraint === 'string' && constraint.startsWith('pg_')) return true
+  // pg gives no code when a connection times out or is cut
+  return (typeof code === 'string' && UNREACHABLE_CODES.has(code)) ||
+    /^(Connection terminated|timeout exceeded when trying to connect)/.test(error.message)
+}
+
 export class PostgresDataAdapter implements DataStorageAdapter {
   private config: Required<PostgresDataAdapterConfig>
   private pool: Pool
@@ -56,6 +81,7 @@ export class PostgresDataAdapter implements DataStorageAdapter {
   private initialized = false
   private initializationPromise: Promise<void> | null = null
   private closePromise: Promise<void> | null = null
+  private stopWaiting?: () => void
 
   // Security limits
   private readonly MAX_DOCUMENT_SIZE = 10 * 1024 * 1024 // 10MB
@@ -123,57 +149,83 @@ export class PostgresDataAdapter implements DataStorageAdapter {
       enableQueryLogging: this.config.enableQueryLogging
     })
 
-    // Initialize immediately like filesystem adapter - but async
-    // Store initialization promise for later awaiting
+    // Start initialization but don't block construction: every query, and waitUntilReady(), waits for it
     if (this.config.autoMigrate) {
       this.logger.info('Starting PostgreSQL auto-migration during construction')
-      this.initializationPromise = this.initialize()
-      // Start initialization but don't block construction
-      this.initializationPromise
-        .then(() => {
-          this.logger.info('PostgreSQL adapter initialization completed successfully during construction')
-        })
-        .catch(error => {
-          this.logger.error('Failed to initialize PostgreSQL adapter during construction', error)
-        })
+      this.waitUntilReady().catch(() => {
+        // Already logged, and tried again by the next call
+      })
     } else {
       this.logger.info('PostgreSQL auto-migration disabled in config')
     }
   }
 
-  private async initialize(): Promise<void> {
-    if (this.initialized) {
-      this.logger.debug('PostgreSQL adapter already initialized, skipping')
-      return
+  /**
+   * Resolves once the database answers and its tables exist. While the database can't be
+   * reached it is tried again without end: after a reboot the server often starts first.
+   * Any other failure (wrong password, refused migration) rejects, and the next call tries again.
+   */
+  waitUntilReady(): Promise<void> {
+    if (this.initialized) return Promise.resolve()
+    if (!this.initializationPromise) {
+      const attempt = this.initializeWhenReachable()
+      this.initializationPromise = attempt
+      attempt.catch(() => {
+        if (this.initializationPromise === attempt) this.initializationPromise = null
+      })
     }
+    return this.initializationPromise
+  }
 
+  private async initializeWhenReachable(): Promise<void> {
+    for (let delay = FIRST_RETRY_MS; ; delay = Math.min(delay * 2, MAX_RETRY_MS)) {
+      try {
+        return await this.initialize()
+      } catch (error) {
+        if (this.closePromise || !isTemporary(error)) {
+          this.logger.error('Failed to initialize PostgreSQL adapter', error)
+          throw error
+        }
+        // An address with several IPs fails with an empty message
+        const { message, code } = error as Error & { code?: string }
+        this.logger.warn(`PostgreSQL is not ready, trying again in ${delay / 1000} s`, { error: message || code })
+        await new Promise<void>(resolve => {
+          const timer = setTimeout(resolve, delay)
+          this.stopWaiting = () => {
+            clearTimeout(timer)
+            resolve()
+          }
+        })
+        if (this.closePromise) throw error
+      }
+    }
+  }
+
+  private async initialize(): Promise<void> {
     this.logger.info('Starting PostgreSQL adapter initialization')
 
-    try {
-      // Test connection
-      this.logger.info('Testing PostgreSQL connection...')
-      const isHealthy = await this.healthCheck()
-      this.logger.info('PostgreSQL connection test result', { healthy: isHealthy })
+    // Test connection
+    this.logger.info('Testing PostgreSQL connection...')
+    await this.pool.query('SELECT 1 as health')
 
-      // Run migrations if enabled
-      if (this.config.autoMigrate) {
-        this.logger.info('Running PostgreSQL migrations...')
-        await this.runMigrations()
-        this.logger.info('PostgreSQL migrations completed')
-      } else {
-        this.logger.info('PostgreSQL auto-migration disabled, skipping migrations')
-      }
-
-      this.initialized = true
-      this.logger.info('✅ PostgreSQL adapter initialized successfully', {
-        schema: this.config.schema,
-        tablePrefix: this.config.tablePrefix,
-        autoMigrate: this.config.autoMigrate
-      })
-    } catch (error) {
-      this.logger.error('❌ Failed to initialize PostgreSQL adapter', error)
-      throw error
+    // Run migrations if enabled
+    if (this.config.autoMigrate) {
+      this.logger.info('Running PostgreSQL migrations...')
+      await this.runMigrations()
+      this.logger.info('PostgreSQL migrations completed')
+    } else {
+      this.logger.info('PostgreSQL auto-migration disabled, skipping migrations')
     }
+
+    // close() lets the last query end
+    if (this.closePromise) throw new Error('PostgreSQL adapter closed before it was ready')
+
+    this.initialized = true
+    this.logger.info('✅ PostgreSQL adapter initialized successfully', {
+      schema: this.config.schema,
+      tablePrefix: this.config.tablePrefix,
+      autoMigrate: this.config.autoMigrate
+    })
   }
 
   /**
@@ -188,6 +240,7 @@ export class PostgresDataAdapter implements DataStorageAdapter {
   async close(): Promise<void> {
     if (!this.closePromise) {
       this.closePromise = this.pool.end()
+      this.stopWaiting?.()
       this.closePromise.then(
         () => this.logger.info('PostgreSQL connection pool closed'),
         error => this.logger.error('Error closing PostgreSQL connection pool', error)
@@ -196,24 +249,12 @@ export class PostgresDataAdapter implements DataStorageAdapter {
     return this.closePromise
   }
 
-  private async ensureInitialized(): Promise<void> {
-    if (!this.initialized) {
-      // If we have an initialization promise from constructor, await it
-      if (this.initializationPromise) {
-        await this.initializationPromise
-      } else {
-        // Fallback: initialize now if not done during construction
-        await this.initialize()
-      }
-    }
-  }
-
   private tableName(entity: string): string {
     return `${this.config.schema}.${this.config.tablePrefix}${entity}`
   }
 
   private async query(text: string, params?: any[]): Promise<any> {
-    await this.ensureInitialized()
+    await this.waitUntilReady()
 
     if (this.config.enableQueryLogging) {
       this.logger.debug('Executing query', { text, paramCount: params?.length ?? 0 })
@@ -229,7 +270,7 @@ export class PostgresDataAdapter implements DataStorageAdapter {
   }
 
   private async directQuery(text: string, params?: any[]): Promise<any> {
-    // Direct query without ensureInitialized() - used during initialization
+    // Direct query without waitUntilReady() - used during initialization
     if (this.config.enableQueryLogging) {
       this.logger.debug('Executing direct query', { text, paramCount: params?.length ?? 0 })
     }
@@ -668,6 +709,8 @@ export class PostgresDataAdapter implements DataStorageAdapter {
   // ==========================================================================
 
   async healthCheck(): Promise<boolean> {
+    // Without its tables the database answers, and every request still fails
+    if (this.config.autoMigrate && !this.initialized) return false
     try {
       const result = await this.pool.query('SELECT 1 as health')
       return result.rows[0].health === 1

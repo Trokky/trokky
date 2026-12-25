@@ -789,6 +789,8 @@ export class TrokkyCore {
       })
     }
 
+    await this.eventBus.webhooksLoaded
+
     // Setup admin user from environment variables if configured
     if (this.options.setupAdminFromEnv) {
       await this.setupAdminFromEnv()

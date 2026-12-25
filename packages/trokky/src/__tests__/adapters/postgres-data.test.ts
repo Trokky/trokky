@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { getAdapterRegistry } from '../../core/adapters/registry.js'
 import type { PostgresDataAdapter as PostgresDataAdapterType } from '../../adapters/postgres-data/postgres-data-adapter.js'
 
@@ -15,10 +15,11 @@ interface QueryResult {
 const queryCalls: QueryCall[] = []
 let nextResults: QueryResult[] = []
 
-const poolQuery = vi.fn(async (text: string, params?: unknown[]): Promise<QueryResult> => {
+const defaultQuery = async (text: string, params?: unknown[]): Promise<QueryResult> => {
   queryCalls.push({ text, params: params ?? [] })
   return nextResults.shift() ?? { rows: [], rowCount: 0 }
-})
+}
+const poolQuery = vi.fn(defaultQuery)
 
 const poolEnd = vi.fn(async (): Promise<void> => undefined)
 
@@ -242,5 +243,128 @@ describe('PostgresDataAdapter', () => {
 
       await expect(adapter.close()).rejects.toThrow('pool already ended')
     })
+  })
+})
+
+describe('PostgresDataAdapter started before its database', () => {
+  const refused = (code: string): Error => Object.assign(new Error(code), { code })
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    queryCalls.length = 0
+    nextResults = []
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    poolQuery.mockReset()
+    poolQuery.mockImplementation(defaultQuery)
+  })
+
+  async function createAdapter(): Promise<PostgresDataAdapterType> {
+    const { PostgresDataAdapter } = await import('../../adapters/postgres-data/postgres-data-adapter.js')
+    return new PostgresDataAdapter({ connection: 'postgresql://localhost/test' })
+  }
+
+  it.each([
+    refused('ENOTFOUND'),
+    refused('ECONNREFUSED'),
+    refused('57P03'),
+    refused('57P02'),
+    refused('57P01'),
+    refused('53300'),
+    Object.assign(refused('ENOENT'), { syscall: 'connect' }),
+    refused('EAI_AGAIN'),
+    Object.assign(new Error('duplicate key'), { code: '23505', constraint: 'pg_type_typname_nsp_index' }),
+    new Error('Connection terminated due to connection timeout'),
+    new Error('timeout exceeded when trying to connect')
+  ])('should keep trying until the database answers: $message', async error => {
+    poolQuery.mockRejectedValue(error)
+    const adapter = await createAdapter()
+    let ready = false
+    const waiting = adapter.waitUntilReady().then(() => { ready = true })
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(ready).toBe(false)
+    expect(await adapter.healthCheck()).toBe(false)
+
+    poolQuery.mockImplementation(defaultQuery)
+    await vi.advanceTimersByTimeAsync(10_000)
+    await waiting
+    expect(queryCalls.some(call => call.text.includes('CREATE TABLE'))).toBe(true)
+    nextResults = [{ rows: [{ health: 1 }], rowCount: 1 }]
+    expect(await adapter.healthCheck()).toBe(true)
+  })
+
+  it('should not be healthy while the tables are missing, even when the database answers', async () => {
+    poolQuery.mockImplementation(async (text: string) => {
+      if (text.includes('CREATE TABLE')) throw refused('57P03')
+      return { rows: [{ health: 1 }], rowCount: 1 }
+    })
+    const adapter = await createAdapter()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(await adapter.healthCheck()).toBe(false)
+    await adapter.close()
+  })
+
+  it('should wait 1, 2, 4, 8, then 10 seconds between tries', async () => {
+    const start = Date.now()
+    const tries: number[] = []
+    poolQuery.mockImplementation(async () => {
+      tries.push((Date.now() - start) / 1000)
+      throw refused('ECONNREFUSED')
+    })
+    const adapter = await createAdapter()
+    await vi.advanceTimersByTimeAsync(36_000)
+    expect(tries).toEqual([0, 1, 3, 7, 15, 25, 35])
+    await adapter.close()
+  })
+
+  it('should be healthy without its tables when it does not create them', async () => {
+    nextResults = [{ rows: [{ health: 1 }], rowCount: 1 }]
+    const { PostgresDataAdapter } = await import('../../adapters/postgres-data/postgres-data-adapter.js')
+    const adapter = new PostgresDataAdapter({ connection: 'postgresql://localhost/test', autoMigrate: false })
+    expect(await adapter.healthCheck()).toBe(true)
+  })
+
+  it.each([
+    Object.assign(new Error('no certificate file'), { code: 'ENOENT', syscall: 'open' }),
+    Object.assign(new Error('duplicate document'), { code: '23505', constraint: 'trokky_documents_pkey' })
+  ])('should not wait for what waiting can not fix: $message', async error => {
+    poolQuery.mockRejectedValue(error)
+    const adapter = await createAdapter()
+    await expect(adapter.waitUntilReady()).rejects.toThrow(error.message)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('should not be ready when it is closed during its last query', async () => {
+    let finish = (): void => undefined
+    poolQuery.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve({ rows: [], rowCount: 0 }) }))
+    const adapter = await createAdapter()
+    const waiting = expect(adapter.waitUntilReady()).rejects.toThrow('closed before it was ready')
+    await adapter.close()
+    finish()
+    await waiting
+  })
+
+  it('should reject at once when the database refuses the password, and try again on the next call', async () => {
+    poolQuery.mockRejectedValue(refused('28P01'))
+    const adapter = await createAdapter()
+    await expect(adapter.waitUntilReady()).rejects.toThrow('28P01')
+
+    poolQuery.mockImplementation(defaultQuery)
+    await expect(adapter.waitUntilReady()).resolves.toBeUndefined()
+  })
+
+  it('should stop trying once closed', async () => {
+    poolQuery.mockRejectedValue(refused('ECONNREFUSED'))
+    const adapter = await createAdapter()
+    const waiting = expect(adapter.waitUntilReady()).rejects.toThrow('ECONNREFUSED')
+    await vi.advanceTimersByTimeAsync(0)
+    await adapter.close()
+    await waiting
+    expect(vi.getTimerCount()).toBe(0)
+    const calls = poolQuery.mock.calls.length
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(poolQuery.mock.calls.length).toBe(calls)
   })
 })

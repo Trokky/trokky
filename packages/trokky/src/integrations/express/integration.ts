@@ -273,12 +273,13 @@ export class TrokkyExpress {
     const logger = createLogger('express', 'ProfessionalSetup')
     logger.info('Starting professional Trokky setup')
 
+    let storageAdapters: TrokkyStorageAdapters | undefined
     try {
       // Apply smart defaults based on environment
       const fullConfig = withDefaults(config)
 
       // 1. Create split storage adapters
-      const storageAdapters = await this.createStorageAdaptersFromConfig(
+      storageAdapters = await this.createStorageAdaptersFromConfig(
         fullConfig.storage
       )
 
@@ -359,6 +360,9 @@ export class TrokkyExpress {
       for (const key of ignoredStudioKeys(config.studio)) {
         logger.warn(IGNORED_STUDIO_KEYS[key])
       }
+
+      // Webhooks and the admin user are set up once, at startup: not before the storage answers
+      await storageAdapters.data.waitUntilReady?.()
 
       const core = new TrokkyCore(coreConfig, storageAdapters, coreOptions)
       core.recordStorageCheck(storageCheck)
@@ -539,6 +543,8 @@ export class TrokkyExpress {
       return result
     } catch (error) {
       logger.error('Professional setup failed', error)
+      // The caller gets nothing it could shut down: open connections would keep the process alive
+      await Promise.allSettled([storageAdapters?.data.close?.(), storageAdapters?.media.close?.()])
       throw new Error(
         `Professional setup failed: ${error instanceof Error ? error.message : String(error)}`
       )
@@ -577,7 +583,14 @@ export class TrokkyExpress {
     const dataAdapter = await this.createDataAdapter(config.data)
 
     // Create media adapter
-    const mediaAdapter = await this.createMediaAdapter(config.media)
+    let mediaAdapter: MediaStorageAdapter
+    try {
+      mediaAdapter = await this.createMediaAdapter(config.media)
+    } catch (error) {
+      // It may be connecting already, and nobody else could close it
+      await dataAdapter.close?.().catch(() => undefined)
+      throw error
+    }
 
     // Return split adapters object
     const splitAdapters: TrokkyStorageAdapters = {

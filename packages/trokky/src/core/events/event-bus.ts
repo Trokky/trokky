@@ -87,6 +87,8 @@ export class TrokkyEventBus extends EventEmitter {
   private webhookRegistry = new Map<string, WebhookConfig>()
   private webhookDeliveries = new Map<string, WebhookDeliveryResult[]>()
   private dataStorage?: WebhookStorage
+  /** Resolves once the stored webhooks were read, or could not be. Events before that miss them. */
+  readonly webhooksLoaded: Promise<void> = Promise.resolve()
   
   // Listener management
   private customListeners = new Map<string, EventListenerConfig>()
@@ -119,7 +121,7 @@ export class TrokkyEventBus extends EventEmitter {
     
     // Load existing webhooks from storage if available
     if (this.config.enableWebhooks && this.dataStorage) {
-      this.loadWebhooksFromStorage().catch(error => {
+      this.webhooksLoaded = this.loadWebhooksFromStorage().catch(error => {
         this.logger.warn('Failed to load webhooks from storage', { error })
       })
     }
