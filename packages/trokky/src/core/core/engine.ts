@@ -92,7 +92,10 @@ import { DocumentService, type SaveDocumentOptions } from '../services/document-
 import { MediaService } from '../services/media-service.js'
 import { CaptchaService } from '../services/captcha-service.js'
 import { OAuth2ServerService, type OAuth2Grant } from '../services/oauth2-server-service.js'
+import type { AuthFlowState } from '../types/storage-adapters.js'
 import { saveAuthFlowState, getAuthFlowState, consumeAuthFlowState, sweepExpiredAuthFlowStates } from '../security/auth-flow-store.js'
+import { passwordFingerprint } from '../security/session.js'
+import { addressKey } from '../security/client-address.js'
 
 export interface TrokkyCoreOptions {
   schemaRegistry?: SchemaRegistry
@@ -178,6 +181,8 @@ export class TrokkyCore {
   private validator: DocumentValidator
   private idGenerator: IdGenerator
   private rateLimiter?: RateLimiter
+  private attemptLimiter: RateLimiter
+  private unknownAddressLogged = false
   private securityEnabled: boolean
   private options: TrokkyCoreOptions
   private jwtSecret: string
@@ -300,13 +305,13 @@ export class TrokkyCore {
       const rateLimitConfig: RateLimitConfig = {
         windowMs: config.api?.rateLimit?.windowMs || 60 * 1000,
         maxRequests: config.api?.rateLimit?.maxRequests || 1000,
-        limits: {
-          // Unauthenticated and accepts a secret: a guessing budget, not a request budget.
-          claimInstance: { windowMs: 60 * 1000, maxRequests: 10 }
-        }
+        limits: config.api?.rateLimit?.limits
       }
       this.rateLimiter = options.rateLimiter || new RateLimiter(rateLimitConfig)
     }
+    // Guesses at a password or a code are counted even without request limits. The same store, so
+    // a limiter that shares its counters between processes shares these too.
+    this.attemptLimiter = options.rateLimiter ?? this.rateLimiter ?? new RateLimiter()
 
     // Initialize event system
     this.eventsEnabled = options.enableEvents ?? true
@@ -334,6 +339,18 @@ export class TrokkyCore {
       this.eventBus = new TrokkyEventBus(eventBusConfig)
     }
     
+    // Whether a session was ended is asked on every request. An adapter that can only take a record
+    // out and put it back would answer "no" to whoever asks in between, so it is not used for that.
+    const { saveAuthFlowState: canSave, getAuthFlowState: canRead, consumeAuthFlowState: canTake } = this.dataStorage
+    const keepsEndedSessions = Boolean(canSave && canRead && canTake)
+    if (this.securityEnabled && !keepsEndedSessions) {
+      this.logger.warn(
+        'The data adapter has no saveAuthFlowState, getAuthFlowState and consumeAuthFlowState: signing out is remembered by this process only, until it restarts'
+      )
+    }
+    const flowStorage = (kind: AuthFlowState['kind']): DataStorageAdapter | null =>
+      kind === 'session_revoked' && !keepsEndedSessions ? null : this.dataStorage
+
     // Initialize extracted domain services
     this.authService = new AuthService({
       cryptoAdapter: this.cryptoAdapter,
@@ -364,7 +381,16 @@ export class TrokkyCore {
       isDeviceTrusted: (userId, deviceId) => this.trustedDeviceService.isDeviceTrusted(userId, deviceId),
       trustDevice: (userId, deviceId, deviceName, deviceOptions) =>
         this.trustedDeviceService.trustDevice(userId, deviceId, deviceName, deviceOptions),
-      getTOTPService: (issuer) => this.mfaService.getTOTPService(issuer)
+      reserveMFAAttempt: (user) => this.reserveMFAAttempt(user),
+      spendBackupCode: (userId, code) => this.mfaService.spendBackupCode(userId, code),
+      flowStates: {
+        save: async (state) => {
+          sweepExpiredAuthFlowStates(this.dataStorage)
+          await saveAuthFlowState(flowStorage(state.kind), state)
+        },
+        get: (id, kind) => getAuthFlowState(flowStorage(kind), id, kind),
+        consume: (id, kind) => consumeAuthFlowState(this.dataStorage, id, kind)
+      }
     })
 
     this.mfaService = new MFAService({
@@ -374,9 +400,12 @@ export class TrokkyCore {
       getUser: (id) => this.getUser(id),
       updateUser: (id, userData) => this.updateUser(id, userData),
       getSettings: () => this.getSettings(),
-      verifyPassword: (plainPassword, hashedPassword) => this.authService.verifyPassword(plainPassword, hashedPassword),
+      confirmPassword: (user, password) => this.confirmPassword(user, password),
       logAuditEvent: (event) => this.logAuditEvent(event),
-      getMfaIssuer: (settings) => resolveMfaIssuer(this.config, settings)
+      getMfaIssuer: (settings) => resolveMfaIssuer(this.config, settings),
+      reserveMFAAttempt: (user) => this.reserveMFAAttempt(user),
+      claimOnce: (operation, key, windowMs, at) => this.attemptLimiter.claimOnce(operation, key, windowMs, at),
+      releaseClaim: (operation, key, windowMs, at) => this.attemptLimiter.releaseClaim(operation, key, windowMs, at)
     })
 
     this.trustedDeviceService = new TrustedDeviceService({
@@ -399,8 +428,7 @@ export class TrokkyCore {
       issueFullTokens: (user, tokenOptions) => this.authService.issueFullTokens(user, tokenOptions),
       generateMFAPendingToken: (user, methods) => this.authService.generateMFAPendingToken(user, methods),
       generateMFASetupToken: (user, allowedMethods) => this.authService.generateMFASetupToken(user, allowedMethods),
-      generateAuthToken: (user, expiresIn, rememberMe) => this.authService.generateAuthToken(user, expiresIn, rememberMe),
-      verifyAuthToken: (token) => this.authService.verifyAuthToken(token)
+      startSession: (user) => this.authService.startSession(user)
     })
 
     this.passkeyService = new PasskeyService({
@@ -469,7 +497,8 @@ export class TrokkyCore {
 
     this.captchaService = new CaptchaService({
       config: this.config,
-      logger: this.logger
+      logger: this.logger,
+      environment: this.jwtSecretEnvironment
     })
 
     this.oauth2ServerService = new OAuth2ServerService({
@@ -526,6 +555,92 @@ export class TrokkyCore {
     }
   }
 
+  /**
+   * Count a sign-in attempt before its password is checked, or throw RateLimitError. Call the
+   * returned function when the password was right: only wrong ones count.
+   *
+   * Counted per visitor address, and per account from that address. Never per account alone: a
+   * stranger could then lock anybody out. Without an address nothing can be counted fairly.
+   */
+  public async reserveSignInAttempt(username: string, ip?: string): Promise<() => Promise<void>> {
+    if (this.config.security?.rateLimitEnabled === false) return async () => undefined
+    const address = addressKey(ip)
+    if (!address) {
+      if (!this.unknownAddressLogged) {
+        this.unknownAddressLogged = true
+        this.logger.warn('Sign-in attempts are not limited: the HTTP adapter does not set request.ip')
+      }
+      return async () => undefined
+    }
+    const windowMs = 15 * 60 * 1000
+    return this.attemptLimiter.reserveAttempt(
+      'sign-in',
+      [
+        { key: `address:${address}`, windowMs, maxRequests: 50 },
+        { key: `account:${address}:${username.trim().toLowerCase()}`, windowMs, maxRequests: 10 }
+      ],
+      'Too many failed sign-in attempts. Please try again in a few minutes.'
+    )
+  }
+
+  /**
+   * Whether `password` is the user's own, asked again of somebody signed in. Wrong ones are
+   * counted, and too many throw RateLimitError: an open or stolen session must not be enough to
+   * find the password by trying.
+   */
+  public async confirmPassword(user: User, password: string): Promise<boolean> {
+    const passwordWasRight = await this.attemptLimiter.reserveAttempt(
+      'confirm-password',
+      [{ key: `${user.id}:${passwordFingerprint(user.passwordHash, this.jwtSecret)}`, windowMs: 15 * 60 * 1000, maxRequests: 10 }],
+      'Too many wrong passwords. Please try again later.'
+    )
+    const isRight = await this.authService.verifyPassword(password, user.passwordHash)
+    if (isRight) await passwordWasRight()
+    return isRight
+  }
+
+  /**
+   * Store a new password hash, unless the password changed since `user` was read: then null.
+   * Without that a reset could be undone by a change already under way.
+   */
+  public async replacePassword(user: User, passwordHash: string): Promise<User | null> {
+    if (!this.dataStorage.saveUserIf) {
+      // Narrows the gap for an adapter without the conditional write, does not close it
+      const current = await this.getUser(user.id)
+      return current?.passwordHash === user.passwordHash ? this.updateUser(user.id, { passwordHash }) : null
+    }
+    const updated = await this.dataStorage.saveUserIf(user.id, { passwordHash }, { passwordHash: user.passwordHash })
+    if (updated) {
+      this.logAuditEvent({
+        type: 'user_updated',
+        targetUserId: user.id,
+        username: user.username,
+        action: 'User updated',
+        timestamp: new Date().toISOString(),
+        success: true,
+        details: { updatedFields: ['passwordHash'], previousRole: user.role, newRole: user.role }
+      })
+    }
+    return updated
+  }
+
+  /**
+   * Count an attempt at a second factor, whatever the method and across challenges, or throw
+   * RateLimitError. Only someone who has the password gets this far, so it can count per account:
+   * changing the password starts the count again. Never turned off: a code is six digits.
+   */
+  private async reserveMFAAttempt(user: User): Promise<() => Promise<void>> {
+    const key = `${user.id}:${passwordFingerprint(user.passwordHash, this.jwtSecret)}`
+    return this.attemptLimiter.reserveAttempt(
+      'mfa',
+      [
+        { key: `short:${key}`, windowMs: 15 * 60 * 1000, maxRequests: 10 },
+        { key: `day:${key}`, windowMs: 24 * 60 * 60 * 1000, maxRequests: 30 }
+      ],
+      'Too many wrong codes. Please try again later.'
+    )
+  }
+
   // Helper methods for adapter management
   private isTrokkyStorageAdapters(adapter: any): adapter is TrokkyStorageAdapters {
     return adapter && 
@@ -562,7 +677,13 @@ export class TrokkyCore {
       
       // Utility operations
       healthCheck: storage.healthCheck.bind(storage),
-      migrate: storage.migrate?.bind(storage)
+      migrate: storage.migrate?.bind(storage),
+
+      // Sign-ins that span two requests, and ended sessions
+      saveAuthFlowState: storage.saveAuthFlowState?.bind(storage),
+      getAuthFlowState: storage.getAuthFlowState?.bind(storage),
+      consumeAuthFlowState: storage.consumeAuthFlowState?.bind(storage),
+      deleteExpiredAuthFlowStates: storage.deleteExpiredAuthFlowStates?.bind(storage)
     }
   }
 
@@ -961,8 +1082,18 @@ export class TrokkyCore {
   }
 
   // JWT Token Management
-  public async generateAuthToken(user: User, expiresIn: string = '24h', rememberMe?: boolean): Promise<string> {
-    return this.authService.generateAuthToken(user, expiresIn, rememberMe)
+  /**
+   * A session token. For several tokens of one session, pass the same `sessionId` and, as
+   * `longestLifetimeMs`, the lifetime of the longest: signing out with any of them then ends all.
+   */
+  public async generateAuthToken(
+    user: User,
+    expiresIn: string = '24h',
+    rememberMe?: boolean,
+    sessionId?: string,
+    longestLifetimeMs?: number
+  ): Promise<string> {
+    return this.authService.generateAuthToken(user, expiresIn, rememberMe, sessionId, longestLifetimeMs)
   }
 
   public async verifyAuthToken(token: string): Promise<UserSession | null> {
@@ -1067,6 +1198,22 @@ export class TrokkyCore {
     remainingCodes: string[]
   }> {
     return this.authService.verifyBackupCode(userId, code)
+  }
+
+  /**
+   * End the session a token belongs to: that token, its refresh token and all their renewals.
+   * Returns whether there was one to end.
+   */
+  public async revokeSession(token: string): Promise<boolean> {
+    return this.authService.revokeSession(token)
+  }
+
+  /**
+   * Start a new session for someone who just proved who they are, for instance after a password
+   * change ended their sessions. `previousToken` only says whether to keep "stay signed in".
+   */
+  public async startSession(user: User, previousToken?: string): Promise<{ token: string; refreshToken: string; expiresAt: string }> {
+    return this.authService.startSession(user, previousToken)
   }
 
   public async refreshAuthToken(refreshToken: string): Promise<{ token: string; refreshToken: string; user: User; expiresAt: string } | null> {
@@ -1238,9 +1385,15 @@ export class TrokkyCore {
    * Verify a CAPTCHA token
    * @param token - The CAPTCHA token from the frontend widget
    * @param remoteIp - Optional client IP address for verification
+   * @param options.required - Refuse outside production too when no CAPTCHA is configured. In
+   *   production a missing configuration is always refused.
    */
-  public async verifyCaptcha(token: string, remoteIp?: string): Promise<CaptchaVerificationResult> {
-    return this.captchaService.verifyCaptcha(token, remoteIp)
+  public async verifyCaptcha(
+    token: string,
+    remoteIp?: string,
+    options?: { required?: boolean }
+  ): Promise<CaptchaVerificationResult> {
+    return this.captchaService.verifyCaptcha(token, remoteIp, options)
   }
 
   // ==========================================================================
@@ -1571,9 +1724,7 @@ export class TrokkyCore {
 
   // Rate limiter cleanup (call periodically)
   public cleanup(): void {
-    if (this.rateLimiter) {
-      this.rateLimiter.cleanup()
-    }
+    this.attemptLimiter.cleanup()
 
     // Stop OAuth2 server cleanup interval
     if (this.oauth2Server) {

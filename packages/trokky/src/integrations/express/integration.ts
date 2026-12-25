@@ -96,9 +96,12 @@ export class TrokkyExpress {
       }
 
       // Trust the first proxy hop (common for SSL termination)
-      // This allows Express to respect X-Forwarded-Proto for generating secure URLs
-      app.set('trust proxy', 1)
-      this.logger.info('Express trust proxy enabled to handle x-forwarded-proto')
+      // This allows Express to respect X-Forwarded-Proto for generating secure URLs.
+      // It also decides whose address a request counts under, so a site with another number of
+      // proxies in front of it, or none, says so in server.trustProxy
+      const trustProxy = this.config.server?.trustProxy ?? 1
+      app.set('trust proxy', trustProxy)
+      this.logger.info('Express trust proxy set', { trustProxy })
 
       // Apply CORS middleware FIRST (before any routes)
       if (this.config.server?.cors) {
@@ -317,6 +320,15 @@ export class TrokkyExpress {
           rateLimitEnabled: fullConfig.security.rateLimit?.enabled,
           passkey: fullConfig.security.passkey,
         },
+        ...(fullConfig.security.rateLimit?.enabled && {
+          api: {
+            rateLimit: {
+              windowMs: fullConfig.security.rateLimit.windowMs,
+              maxRequests: fullConfig.security.rateLimit.maxRequests,
+              limits: fullConfig.security.rateLimit.limits,
+            },
+          },
+        }),
         // OAuth configuration (auto-enabled when credentials are set)
         oauth: fullConfig.oauth,
         // CAPTCHA configuration (auto-enabled when credentials are set)

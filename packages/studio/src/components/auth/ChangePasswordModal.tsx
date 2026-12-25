@@ -6,6 +6,7 @@
 
 import React, { useState } from 'react';
 import { apiClient } from '@/services/api-client';
+import { authStore } from '@/services/auth-store';
 import { createStudioLogger } from '@/utils/logger';
 import { Dialog } from '@/components/ui/Dialog.js';
 import { useT } from '@trokky/trokky/i18n';
@@ -85,6 +86,9 @@ export function ChangePasswordModal({ isOpen, onClose }: ChangePasswordModalProp
 
       if (response.success) {
         logger.info('Password changed successfully');
+        // The change ended every session of this account, this one included: go on with the new one
+        const session = response.data as { token?: string; refreshToken?: string } | undefined;
+        if (session?.token) authStore.replace(session.token, session.refreshToken);
         setSuccess(true);
 
         // Close modal after 2 seconds

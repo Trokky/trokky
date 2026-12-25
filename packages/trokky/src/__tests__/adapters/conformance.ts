@@ -1345,6 +1345,31 @@ export function describeDataAdapterConformance(name: string, hooks: DataAdapterC
         expect(await adapter.consumeAuthFlowState('flow-4', 'oauth2_device')).toBeNull()
       })
 
+      it('should leave a record in place when it is taken as another kind', async () => {
+        if (!adapter.saveAuthFlowState || !adapter.getAuthFlowState || !adapter.consumeAuthFlowState) return
+        await adapter.saveAuthFlowState({ ...state('ended-1'), kind: 'session_revoked' })
+        for (const kind of ['oauth', 'passkey', 'mfa_challenge'] as const) {
+          expect(await adapter.consumeAuthFlowState('ended-1', kind)).toBeNull()
+        }
+        expect(await adapter.getAuthFlowState('ended-1', 'session_revoked')).not.toBeNull()
+      })
+
+      it.each(['session_revoked', 'oauth2_grant_revoked'] as const)('should never bring the expiry of a %s record forward', async (kind) => {
+        if (!adapter.saveAuthFlowState || !adapter.getAuthFlowState) return
+        const day = 24 * 60 * 60 * 1000
+        const at = (days: number): string => new Date(Date.now() + days * day).toISOString()
+        const expiries = [31, 61, 8, 45].map(at)
+        for (const id of ['ended-2', 'ended-3', 'ended-4', 'ended-5']) {
+          await Promise.all(expiries.map((expiresAt) => adapter.saveAuthFlowState!({ ...state(id), kind, expiresAt })))
+          expect((await adapter.getAuthFlowState(id, kind))?.expiresAt).toBe(expiries[1])
+        }
+        // Any other kind is simply replaced
+        await adapter.saveAuthFlowState({ ...state('flow-6'), expiresAt: at(2) })
+        const sooner = at(1)
+        await adapter.saveAuthFlowState({ ...state('flow-6'), expiresAt: sooner })
+        expect((await adapter.getAuthFlowState('flow-6', 'oauth2_device'))?.expiresAt).toBe(sooner)
+      })
+
       it('gives a state to exactly one of two concurrent consumers', async () => {
         if (!adapter.saveAuthFlowState || !adapter.consumeAuthFlowState) return
         await adapter.saveAuthFlowState(state('flow-5'))

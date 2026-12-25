@@ -8,9 +8,11 @@ import type { HttpRequest, HttpResponse } from '../types.js'
 import {
   TrokkyCore,
   InvalidInputError,
+  RateLimitError,
   createLogger,
   type MFAMethodType,
 } from '../../core/index.js'
+import { retryAfterHeader } from './too-many-requests.js'
 
 const logger = createLogger('routes', 'MFA')
 
@@ -32,6 +34,8 @@ async function getUserIdFromSetupTokenOrAuth(
   if (setupToken) {
     const payload = await core.verifyMFAToken(setupToken)
     if (payload && payload.type === 'mfa_setup' && payload.userId) {
+      // This token stands for a password alone. Once a second factor is on, it must not replace it
+      if ((await core.getUser(payload.userId))?.mfa?.enabled) return null
       return { userId: payload.userId, fromSetupToken: true }
     }
     return null // Invalid setup token
@@ -212,6 +216,14 @@ export async function verifyMFA(
       }
     }
 
+    if (error instanceof RateLimitError) {
+      return {
+        status: 429,
+        headers: retryAfterHeader(error),
+        body: { success: false, error: { message: error.message } },
+      }
+    }
+
     return {
       status: 500,
       headers: {},
@@ -333,6 +345,14 @@ export async function verifyMFABackup(
             message: error.message,
           },
         },
+      }
+    }
+
+    if (error instanceof RateLimitError) {
+      return {
+        status: 429,
+        headers: retryAfterHeader(error),
+        body: { success: false, error: { message: error.message } },
       }
     }
 
@@ -508,6 +528,14 @@ export async function verifyTOTPSetup(
   } catch (error) {
     logger.error('TOTP verification error', error)
 
+    if (error instanceof RateLimitError) {
+      return {
+        status: 429,
+        headers: retryAfterHeader(error),
+        body: { success: false, error: { message: error.message } },
+      }
+    }
+
     if (error instanceof InvalidInputError) {
       return {
         status: 400,
@@ -563,6 +591,7 @@ export async function initEmailOTPSetup(
       }
     }
 
+    await core.checkRateLimit('mfa-send-code', { userId: userInfo.userId })
     const result = await core.initializeEmailOTPSetup(userInfo.userId)
 
     if (!result) {
@@ -591,6 +620,14 @@ export async function initEmailOTPSetup(
     }
   } catch (error) {
     logger.error('Email OTP setup initialization error', error)
+
+    if (error instanceof RateLimitError) {
+      return {
+        status: 429,
+        headers: retryAfterHeader(error),
+        body: { success: false, error: { message: error.message } },
+      }
+    }
 
     return {
       status: 500,
@@ -691,6 +728,14 @@ export async function verifyEmailOTPSetup(
   } catch (error) {
     logger.error('Email OTP verification error', error)
 
+    if (error instanceof RateLimitError) {
+      return {
+        status: 429,
+        headers: retryAfterHeader(error),
+        body: { success: false, error: { message: error.message } },
+      }
+    }
+
     if (error instanceof InvalidInputError) {
       return {
         status: 400,
@@ -772,6 +817,14 @@ export async function disableMFA(
   } catch (error) {
     logger.error('MFA disable error', error)
 
+    if (error instanceof RateLimitError) {
+      return {
+        status: 429,
+        headers: retryAfterHeader(error),
+        body: { success: false, error: { message: error.message } },
+      }
+    }
+
     if (error instanceof InvalidInputError) {
       return {
         status: 400,
@@ -840,6 +893,14 @@ export async function disableAllMFA(
     }
   } catch (error) {
     logger.error('Disable all MFA error', error)
+
+    if (error instanceof RateLimitError) {
+      return {
+        status: 429,
+        headers: retryAfterHeader(error),
+        body: { success: false, error: { message: error.message } },
+      }
+    }
 
     if (error instanceof InvalidInputError) {
       return {
@@ -924,6 +985,14 @@ export async function regenerateBackupCodes(
     }
   } catch (error) {
     logger.error('Backup code regeneration error', error)
+
+    if (error instanceof RateLimitError) {
+      return {
+        status: 429,
+        headers: retryAfterHeader(error),
+        body: { success: false, error: { message: error.message } },
+      }
+    }
 
     if (error instanceof InvalidInputError) {
       return {
@@ -1313,6 +1382,8 @@ export async function sendMFACode(
       }
     }
 
+    await core.checkRateLimit('mfa-send-code', { userId: tokenPayload.userId })
+
     // Send OTP email
     const result = await core.sendMFAEmailOTP(tokenPayload.userId)
 
@@ -1353,6 +1424,14 @@ export async function sendMFACode(
             message: error.message,
           },
         },
+      }
+    }
+
+    if (error instanceof RateLimitError) {
+      return {
+        status: 429,
+        headers: retryAfterHeader(error),
+        body: { success: false, error: { message: error.message } },
       }
     }
 

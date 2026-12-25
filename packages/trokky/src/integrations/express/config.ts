@@ -169,11 +169,21 @@ export interface SecurityConfig {
     schemas?: boolean
     permissions?: boolean
   }
-  /** Rate limiting */
+  /**
+   * Rate limiting. `windowMs` and `maxRequests` are the budget of each operation (reading a
+   * document, listing media...), counted for all visitors together: a page rendered on the server
+   * spends several, so a low number blocks the whole site. Default: 1000 a minute.
+   *
+   * Sign-in, password reset and two-factor codes have limits of their own, per person or address.
+   */
   rateLimit?: {
+    /** Default: true. Two-factor codes stay limited either way */
     enabled?: boolean
     windowMs?: number
     maxRequests?: number
+    /** A different budget for some operations, by name */
+    limits?: Record<string, { windowMs: number; maxRequests: number }>
+    /** @deprecated Has never had any effect */
     skipSuccessfulRequests?: boolean
   }
   /** Admin user auto-creation */
@@ -280,7 +290,12 @@ export interface ServerConfig {
   }
   /** Server lifecycle hooks */
   lifecycle?: ServerLifecycle
-  /** Trust proxy setting for Express (for reverse proxies) */
+  /**
+   * Express's `trust proxy`: how many proxies are in front of the server. Default 1 with
+   * `mount()`. Sign-in limits count by the address it gives, so set `false` for a server that
+   * visitors reach directly, or they can make their address up, and 2 behind a CDN and a proxy.
+   * Never `true`: it believes whatever address the visitor sends.
+   */
   trustProxy?: boolean | number | string
 }
 
@@ -800,9 +815,8 @@ export function withDefaults(config: TrokkyConfig): TrokkyConfigWithDefaults {
       },
       rateLimit: {
         enabled: config.security?.rateLimit?.enabled ?? true, // Rate limiting on by default
-        windowMs: 15 * 60 * 1000, // 15 minutes
-        maxRequests: isDev ? 1000 : 100, // More lenient in dev, but still protected
-        skipSuccessfulRequests: false,
+        windowMs: 60 * 1000,
+        maxRequests: 1000,
         ...config.security?.rateLimit
       },
       cryptoOptions: {

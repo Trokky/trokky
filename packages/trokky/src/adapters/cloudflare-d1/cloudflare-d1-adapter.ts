@@ -923,10 +923,15 @@ export class CloudflareD1Adapter implements DataStorageAdapter {
     await this.ready()
     await this.db
       .prepare(
-        `INSERT INTO ${this.table('auth_flow_state')} (id, kind, data, expires_at, created_at)
+        `INSERT INTO ${this.table('auth_flow_state')} AS stored (id, kind, data, expires_at, created_at)
          VALUES (?,?,?,?,?)
          ON CONFLICT(id) DO UPDATE SET
-           kind = excluded.kind, data = excluded.data, expires_at = excluded.expires_at`
+           kind = excluded.kind, data = excluded.data,
+           expires_at = CASE
+             WHEN stored.kind = excluded.kind AND excluded.kind IN ('session_revoked', 'oauth2_grant_revoked')
+               THEN MAX(stored.expires_at, excluded.expires_at)
+             ELSE excluded.expires_at
+           END`
       )
       .bind(state.id, state.kind, JSON.stringify(state.data ?? {}), state.expiresAt, this.now())
       .run()

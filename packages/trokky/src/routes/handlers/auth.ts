@@ -146,7 +146,8 @@ export class AuthRoutes extends BaseRoutes {
 
       // Sign the new administrator straight in: they have just proved they own the instance, and
       // bouncing them to a login form to retype what they typed a second ago helps nobody.
-      const authResult = await this.core.authenticateUser(body.username, body.password)
+      // The claim stands even when that fails.
+      const authResult = await this.core.authenticateUser(body.username, body.password).catch(() => null)
       if (!authResult || authResult.type !== 'success') {
         return this.successResponse({ claimed: true })
       }
@@ -177,14 +178,21 @@ export class AuthRoutes extends BaseRoutes {
       const { validateCaptcha, getClientIp } = await import('../auth/captcha.js')
       await validateCaptcha(this.core, body.captchaToken, getClientIp(request), 'login')
 
+      const passwordWasRight = await this.core.reserveSignInAttempt(body.username, request.ip)
+
       // Use core engine's authentication method (handles all validation internally)
       const authResult = await this.core.authenticateUser(body.username, body.password, {
         rememberMe: body.rememberMe,
         deviceId: body.deviceId
+      }).catch(async (error: unknown) => {
+        // Storage failed: that says nothing about the password
+        await passwordWasRight()
+        throw error
       })
       if (!authResult) {
         throw new InvalidInputError('Invalid credentials', 'credentials')
       }
+      await passwordWasRight()
 
       // Handle different authentication result types
       if (authResult.type === 'mfa_required') {
@@ -232,8 +240,14 @@ export class AuthRoutes extends BaseRoutes {
 
   private async logout(request: HttpRequest): Promise<HttpResponse> {
     try {
-      // For now, logout is client-side token removal
-      // In a full implementation, we'd invalidate the token server-side
+      // Either token ends the session both belong to. The refresh token can outlive the access
+      // token, so it is what still identifies the session after a long pause.
+      const header = request.headers['authorization'] ?? request.headers['Authorization']
+      const bearer = (Array.isArray(header) ? header[0] : header)?.replace(/^Bearer /, '')
+      const refreshToken = (request.body as { refreshToken?: unknown } | undefined)?.refreshToken
+      for (const token of new Set([bearer, refreshToken])) {
+        if (typeof token === 'string' && token !== '') await this.core.revokeSession(token)
+      }
       return this.successResponse({ message: 'Logged out successfully' })
     } catch (error) {
       return this.errorResponse(error)

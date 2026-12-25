@@ -243,7 +243,8 @@ describe('TrokkyCore.authenticateUser password hash upgrade', () => {
 
     const result = await core.authenticateUser('admin', PASSWORD)
 
-    expect(result?.type).toBe('success')
+    // The password just checked is no longer this account's, so it opens no session
+    expect(result).toBeNull()
     expect(conditionalAdapter.saveUserIf).toHaveBeenCalledTimes(1)
     // The upgraded hash was rejected, so the concurrent one survives
     expect(dataAdapter.stored().passwordHash).toBe(changedElsewhere)

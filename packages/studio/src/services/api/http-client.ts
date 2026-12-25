@@ -244,6 +244,8 @@ export class HttpClient {
       headers['Authorization'] = `Bearer ${this.authToken}`
     }
 
+    const signIn = authStore.getSignIn()
+
     try {
       const response = await fetch(url, {
         ...options,
@@ -274,10 +276,12 @@ export class HttpClient {
           this.authToken &&
           !skipAuth &&
           !retried &&
+          signIn === authStore.getSignIn() &&
           !NON_RECOVERABLE_ENDPOINTS.some(path => endpoint.includes(path))
         ) {
           const recovered = (await this.onUnauthorized?.()) ?? false
-          if (recovered) {
+          // Never as somebody who signed in meanwhile
+          if (recovered && signIn === authStore.getSignIn()) {
             return this.request<T>(endpoint, options, skipAuth, true)
           }
         }

@@ -56,6 +56,10 @@ export async function saveAuthFlowState(
     await adapter.saveAuthFlowState(state)
     return
   }
+  const earlier = fallbackStore.get(state.id)
+  const revoked = state.kind === 'session_revoked' || state.kind === 'oauth2_grant_revoked'
+  // Something revoked stays so for the longest time asked
+  if (revoked && earlier?.kind === state.kind && new Date(earlier.expiresAt) >= new Date(state.expiresAt)) return
   fallbackStore.set(state.id, state)
 }
 
@@ -84,8 +88,10 @@ export async function consumeAuthFlowState(
   // await between the read and the delete, so this is atomic by the same
   // argument that made the original in-process map safe.
   const fallback = fallbackStore.get(id)
+  // One of another kind stays: asking for it as this one must not undo a sign-out
+  if (!fallback || fallback.kind !== kind) return null
   fallbackStore.delete(id)
-  if (!fallback || fallback.kind !== kind || !isUsable(fallback)) return null
+  if (!isUsable(fallback)) return null
   return fallback
 }
 

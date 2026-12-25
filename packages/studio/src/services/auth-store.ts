@@ -62,8 +62,10 @@ export class AuthStore {
   private listeners = new Set<(tokens: AuthTokens) => void>()
   private refresher: Refresher | null = null
   private inFlight: Promise<RefreshedSession | null> | null = null
-  /** Bumped whenever the session ends, so late async work can be discarded. */
+  /** Bumped whenever the session ends or is replaced, so late async work can be discarded. */
   private session = 0
+  /** Bumped only when it ends: whoever signs in next may be somebody else. */
+  private signIn = 0
 
   constructor() {
     this.tokens = {
@@ -74,6 +76,14 @@ export class AuthStore {
 
   getTokens(): AuthTokens {
     return { ...this.tokens }
+  }
+
+  /**
+   * Which sign-in the current tokens belong to. Work started under one must not go on under
+   * another: a request of the person before would be sent as the person after.
+   */
+  getSignIn(): number {
+    return this.signIn
   }
 
   getToken(): string | null {
@@ -100,10 +110,27 @@ export class AuthStore {
     this.emit()
   }
 
+  /**
+   * Go on with a session that replaces the current one. A refresh of the old one still in flight
+   * must neither overwrite it nor, when refused, end it.
+   */
+  replace(token: string, refreshToken?: string | null): void {
+    this.session += 1
+    this.inFlight = null
+    this.persist(token, refreshToken)
+  }
+
+  /** What a refresh answers when its session is gone: the one that replaced it, for the same person */
+  private successorOf(signIn: number): RefreshedSession | null {
+    const { token, refreshToken } = this.tokens
+    return token && signIn === this.signIn ? { token, refreshToken: refreshToken ?? undefined } : null
+  }
+
   clear(): void {
     // Invalidate any refresh already in flight: its response belongs to the
     // session being ended, and persisting it would resurrect the login.
     this.session += 1
+    this.signIn += 1
     this.inFlight = null
     this.tokens = { token: null, refreshToken: null }
     removeStorage(AUTH_TOKEN_KEY)
@@ -144,11 +171,12 @@ export class AuthStore {
     // Remember which session this refresh belongs to. A logout (or another
     // login) bumps the counter, and a late response must then change nothing.
     const session = this.session
+    const signIn = this.signIn
 
     this.inFlight = (async () => {
       try {
         const refreshed = await this.refresher!(refreshToken)
-        if (session !== this.session) return null
+        if (session !== this.session) return this.successorOf(signIn)
         if (refreshed?.token) {
           this.persist(refreshed.token, refreshed.refreshToken)
           return refreshed
@@ -156,7 +184,7 @@ export class AuthStore {
         this.clear()
         return null
       } catch {
-        if (session !== this.session) return null
+        if (session !== this.session) return this.successorOf(signIn)
         this.clear()
         return null
       } finally {

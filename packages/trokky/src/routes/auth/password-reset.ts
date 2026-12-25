@@ -9,13 +9,15 @@ import {
   TrokkyCore,
   SecurityValidator,
   InvalidInputError,
+  RateLimitError,
   createLogger,
   type PasswordResetRequest,
   type PasswordResetVerification,
   type PasswordResetToken,
   type User,
 } from '../../core/index.js'
-import { generateRandomHex } from '../../core/index.js'
+import { addressKey, generateRandomHex } from '../../core/index.js'
+import { retryAfterHeader } from './too-many-requests.js'
 
 const logger = createLogger('routes', 'PasswordReset')
 
@@ -125,9 +127,11 @@ export async function requestPasswordReset(
     const { validateCaptcha, getClientIp } = await import('./captcha.js')
     await validateCaptcha(core, body.captchaToken, getClientIp(req), 'passwordResetRequest')
 
-    // Rate limiting: Limit password reset requests per email
-    // 3 requests per email per hour to prevent abuse and enumeration
-    await core.checkRateLimit('password-reset', { email: body.email })
+    // Before the account is looked up, so that the refusal says nothing about it.
+    // Limits: DEFAULT_OPERATION_LIMITS in core/security/rate-limiter.ts
+    const address = addressKey(req.ip)
+    if (address) await core.checkRateLimit('password-reset-ip', { address })
+    await core.checkRateLimit('password-reset', { email: body.email.trim().toLowerCase() })
 
     logger.info('Password reset requested', { email: body.email })
 
@@ -226,6 +230,17 @@ export async function requestPasswordReset(
       }
     }
 
+    if (error instanceof RateLimitError) {
+      return {
+        status: 429,
+        headers: retryAfterHeader(error),
+        body: {
+          success: false,
+          error: 'Too many requests. Please try again later.',
+        },
+      }
+    }
+
     return {
       status: 500,
       headers: {},
@@ -264,11 +279,7 @@ export async function resetPassword(
     const { validateCaptcha, getClientIp } = await import('./captcha.js')
     await validateCaptcha(core, body.captchaToken, getClientIp(req), 'passwordResetVerify')
 
-    // Rate limiting: Limit password reset verification attempts
-    // Prevents brute-force token guessing
-    await core.checkRateLimit('password-reset-verify', {
-      tokenPrefix: body.token.substring(0, 8)
-    })
+    await limitTokenChecks(core, req)
 
     logger.info('Password reset attempt')
 
@@ -338,6 +349,17 @@ export async function resetPassword(
       }
     }
 
+    if (error instanceof RateLimitError) {
+      return {
+        status: 429,
+        headers: retryAfterHeader(error),
+        body: {
+          success: false,
+          error: 'Too many requests. Please try again later.',
+        },
+      }
+    }
+
     return {
       status: 500,
       headers: {},
@@ -347,6 +369,12 @@ export async function resetPassword(
       },
     }
   }
+}
+
+/** One budget for both routes that look a reset token up: each reads the list of users */
+async function limitTokenChecks(core: TrokkyCore, req: HttpRequest): Promise<void> {
+  const address = addressKey(req.ip)
+  if (address) await core.checkRateLimit('password-reset-verify', { address })
 }
 
 /**
@@ -363,6 +391,8 @@ export async function verifyResetToken(
     if (!body.token) {
       throw new InvalidInputError('Reset token is required', 'token')
     }
+
+    await limitTokenChecks(core, req)
 
     // Hash the provided token
     const hashedToken = await hashResetToken(body.token)
@@ -394,6 +424,14 @@ export async function verifyResetToken(
       },
     }
   } catch (error) {
+    if (error instanceof RateLimitError) {
+      return {
+        status: 429,
+        headers: retryAfterHeader(error),
+        body: { success: false, error: { message: error.message } },
+      }
+    }
+
     logger.error('Failed to verify reset token', error)
 
     return {

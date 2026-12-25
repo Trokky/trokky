@@ -85,6 +85,14 @@ export function createMockCore(overrides: Record<string, unknown> = {}): TrokkyC
       expiresAt: '2026-01-02T00:00:00Z',
     })),
     generateAuthToken: vi.fn(async () => 'jwt-token-123'),
+    confirmPassword: vi.fn(async () => true),
+    replacePassword: vi.fn(async (user: any) => user),
+    revokeSession: vi.fn(async () => true),
+    startSession: vi.fn(async () => ({
+      token: 'new-jwt-token',
+      refreshToken: 'new-refresh-token',
+      expiresAt: '2026-01-02T00:00:00Z',
+    })),
     hashPassword: vi.fn(async () => '$2b$12$hashedpassword'),
     verifyPassword: vi.fn(async () => true),
 
@@ -125,6 +133,7 @@ export function createMockCore(overrides: Record<string, unknown> = {}): TrokkyC
 
     // Security
     checkRateLimit: vi.fn(async () => undefined),
+    reserveSignInAttempt: vi.fn(async () => vi.fn(async () => undefined)),
     isCaptchaConfigured: vi.fn(() => false),
     isCaptchaRequiredFor: vi.fn(() => false),
     isOAuthConfigured: vi.fn(() => false),

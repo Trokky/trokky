@@ -13,7 +13,6 @@ import type {
   UpdateUserData,
   User,
   UserListOptions,
-  UserSession
 } from '../types/index.js'
 
 export interface OAuthServiceDependencies {
@@ -29,8 +28,7 @@ export interface OAuthServiceDependencies {
   issueFullTokens: (user: User, options?: { rememberMe?: boolean }) => Promise<AuthenticationSuccessResult>
   generateMFAPendingToken: (user: User, methods: MFAMethodType[]) => Promise<string>
   generateMFASetupToken: (user: User, allowedMethods: MFAMethodType[]) => Promise<string>
-  generateAuthToken: (user: User, expiresIn?: string, rememberMe?: boolean) => Promise<string>
-  verifyAuthToken: (token: string) => Promise<UserSession | null>
+  startSession: (user: User) => Promise<{ token: string; refreshToken: string; expiresAt: string }>
 }
 
 /**
@@ -249,16 +247,7 @@ export class OAuthService {
       }
 
       // No MFA required - generate full tokens
-      const securityConfig = this.deps.config.security?.tokens
-      const tokenExpiresIn = securityConfig?.accessTokenTtl || '2h'
-      const refreshTokenExpiresIn = securityConfig?.refreshTokenTtl || '7d'
-
-      const token = await this.deps.generateAuthToken(user, tokenExpiresIn, false)
-      const refreshToken = await this.deps.generateAuthToken(
-        user,
-        refreshTokenExpiresIn,
-        false
-      )
+      const { token, refreshToken, expiresAt } = await this.deps.startSession(user)
 
       // Log successful login
       this.deps.logAuditEvent({
@@ -277,15 +266,12 @@ export class OAuthService {
       // Return user without password hash
       const { passwordHash, ...safeUser } = user
 
-      // Get token expiration time
-      const session = await this.deps.verifyAuthToken(token)
-
       return {
         type: 'success',
         user: { ...safeUser, passwordHash: '' } as User,
         token,
         refreshToken,
-        expiresAt: session?.expiresAt || new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString(),
+        expiresAt,
       }
     } catch (error) {
       this.deps.logger.error('OAuth authentication failed', {

@@ -9,8 +9,10 @@ import {
   TrokkyCore,
   SecurityValidator,
   InvalidInputError,
+  RateLimitError,
   createLogger,
 } from '../../core/index.js'
+import { retryAfterHeader } from './too-many-requests.js'
 
 const logger = createLogger('routes', 'ChangePassword')
 
@@ -79,8 +81,7 @@ export async function changePassword(
       }
     }
 
-    // Verify current password using core's crypto adapter for consistency
-    const isValid = await core.verifyPassword(body.currentPassword, user.passwordHash)
+    const isValid = await core.confirmPassword(user, body.currentPassword)
 
     if (!isValid) {
       logger.warn('Password change failed: incorrect current password', {
@@ -93,10 +94,22 @@ export async function changePassword(
     // Hash new password using core's crypto adapter for consistency
     const hashedPassword = await core.hashPassword(body.newPassword)
 
-    // Update user password
-    await core.updateUser(user.id, {
-      passwordHash: hashedPassword,
-    })
+    // Update user password. This ends every session of this account, here and elsewhere
+    const updatedUser = await core.replacePassword(user, hashedPassword)
+    if (!updatedUser) {
+      return {
+        status: 409,
+        headers: {},
+        body: { success: false, error: { message: 'The password was changed in the meantime. Please sign in again.' } },
+      }
+    }
+
+    // The person changing it stays signed in, with new tokens
+    const authorization = req.headers['authorization'] ?? req.headers['Authorization']
+    const session = await core.startSession(
+      updatedUser,
+      (Array.isArray(authorization) ? authorization[0] : authorization)?.replace(/^Bearer /, '')
+    )
 
     logger.info('Password changed successfully', {
       userId: user.id,
@@ -122,6 +135,7 @@ export async function changePassword(
       body: {
         success: true,
         message: 'Password changed successfully',
+        data: session,
       },
     }
   } catch (error) {
@@ -138,6 +152,14 @@ export async function changePassword(
             field: (error as any).field,
           },
         },
+      }
+    }
+
+    if (error instanceof RateLimitError) {
+      return {
+        status: 429,
+        headers: retryAfterHeader(error),
+        body: { success: false, error: { message: error.message } },
       }
     }
 

@@ -37,6 +37,12 @@ export interface HttpRequest {
   params: Record<string, string>
   /** HTTP headers */
   headers: Record<string, string | string[] | undefined>
+  /**
+   * The visitor's address as the server or the platform knows it. Sign-in attempts are counted by
+   * it, so an adapter must never copy it from a header the visitor can write, such as the first
+   * entry of X-Forwarded-For.
+   */
+  ip?: string
   /** Request body (parsed) */
   body?: unknown
   /** Uploaded files */

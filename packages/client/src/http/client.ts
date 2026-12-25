@@ -49,7 +49,7 @@ export class HttpClient {
     this.fetchImpl = config.fetch ?? globalThis.fetch.bind(globalThis)
 
     // Initialize with provided tokens (JWT tokens)
-    if (this.config.token) {
+    if (this.config.token || this.config.refreshToken) {
       this.tokens = {
         accessToken: this.config.token,
         refreshToken: this.config.refreshToken
@@ -136,7 +136,8 @@ export class HttpClient {
       throw new Error('No refresh token available')
     }
 
-    const response = await this.request<AuthTokens>('/auth/refresh', {
+    const previous = this.tokens
+    const response = await this.request<any>('/auth/refresh', {
       method: 'POST',
       body: JSON.stringify({ refreshToken: this.tokens.refreshToken }),
       headers: {
@@ -144,18 +145,31 @@ export class HttpClient {
       }
     })
 
-    this.setTokens(response)
-    return response
+    // The server says `token`, as at sign-in; `accessToken` is accepted for a proxy that renames it
+    const tokens: AuthTokens = {
+      accessToken: response?.token ?? response?.accessToken,
+      refreshToken: response?.refreshToken ?? previous.refreshToken,
+      expiresAt: response?.expiresAt ? new Date(response.expiresAt).getTime() : undefined
+    }
+    if (!tokens.accessToken) {
+      throw new Error('Token refresh failed: No access token received')
+    }
+
+    this.setTokens(tokens)
+    return tokens
   }
 
   /**
    * Logout and clear tokens
    */
   async logout(): Promise<void> {
-    if (this.tokens?.accessToken) {
+    if (this.tokens?.accessToken || this.tokens?.refreshToken) {
       try {
+        // The refresh token too: it still names the session once the access token has expired
         await this.request('/auth/logout', {
-          method: 'POST'
+          method: 'POST',
+          body: JSON.stringify({ refreshToken: this.tokens.refreshToken || undefined }),
+          headers: { 'Content-Type': 'application/json' }
         })
       } catch (error) {
         // Continue with logout even if API call fails

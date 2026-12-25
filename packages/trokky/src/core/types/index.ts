@@ -5,7 +5,7 @@ import type {
   FieldType
 } from '../../types/index.js';
 import { CORE_FIELD_TYPES } from '../../types/index.js';
-import type { MediaListResult } from './storage-adapters.js';
+import type { AuthFlowState, MediaListResult } from './storage-adapters.js';
 import type {
   User,
   UserListOptions,
@@ -326,6 +326,12 @@ export interface StorageAdapter {
   deleteAppToken?(id: string): Promise<void>
   getAppTokenByHash?(hash: string): Promise<AppToken | null>
 
+  // Sign-ins that span two requests, and ended sessions: see DataStorageAdapter
+  saveAuthFlowState?(state: AuthFlowState): Promise<void>
+  getAuthFlowState?(id: string, kind: AuthFlowState['kind']): Promise<AuthFlowState | null>
+  consumeAuthFlowState?(id: string, kind: AuthFlowState['kind']): Promise<AuthFlowState | null>
+  deleteExpiredAuthFlowStates?(): Promise<number>
+
   // Utility operations
   healthCheck(): Promise<boolean>
   migrate(migrations: Migration[]): Promise<void>
@@ -339,9 +345,12 @@ export interface StorageAdapterOptions {
 export interface ApiConfig {
   basePath?: string
   cors?: boolean
+  /** Budget of each operation, counted for all callers together. Default: 1000 a minute */
   rateLimit?: {
     windowMs?: number
     maxRequests?: number
+    /** A different budget for some operations, by name */
+    limits?: Record<string, { windowMs: number; maxRequests: number }>
   }
 }
 
@@ -401,6 +410,7 @@ export interface TrokkyConfig {
   }
   security?: {
     validateInput?: boolean
+    /** `false` also turns off the limits on sign-in attempts; those on two-factor codes stay */
     rateLimitEnabled?: boolean
     tokens?: {
       accessTokenTtl?: string

@@ -3,7 +3,7 @@
  * affordable. The D1 store is exercised against a real D1 via Miniflare, so the
  * atomicity claim is tested rather than asserted.
  */
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { Miniflare } from 'miniflare'
 import type { D1Database } from '@cloudflare/workers-types'
 import { RateLimiter } from '../../core/security/rate-limiter.js'
@@ -12,14 +12,14 @@ import { D1RateLimitStore } from '../../adapters/cloudflare-d1/rate-limit-store.
 
 const IDLE_WORKER = 'export default { fetch: () => new Response(null, { status: 204 }) }'
 
-async function d1(): Promise<{ store: D1RateLimitStore; dispose: () => Promise<void> }> {
+async function d1(): Promise<{ store: D1RateLimitStore; database: D1Database; dispose: () => Promise<void> }> {
   const mf = new Miniflare({
     modules: true,
     script: IDLE_WORKER,
     d1Databases: { DB: `rl-${Math.random().toString(36).slice(2)}` },
   })
   const database = (await mf.getD1Database('DB')) as unknown as D1Database
-  return { store: new D1RateLimitStore({ database }), dispose: () => mf.dispose() }
+  return { store: new D1RateLimitStore({ database }), database, dispose: () => mf.dispose() }
 }
 
 describe('RateLimiter', () => {
@@ -160,8 +160,38 @@ describe('D1RateLimitStore', () => {
     }
   })
 
+  it('sweeps old counters but not one whose own window is still open, even from another isolate', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-06-15T00:00:10Z') })
+    const { store, database, dispose } = await d1()
+    try {
+      const day = 24 * 60 * 60 * 1000
+      const windowStart = Date.now()
+      const weekly = { key: 'weekly', windowStart, windowMs: 7 * day, want: 1, max: 1 }
+      expect(await store.reserve(weekly)).toBe(1)
+      await store.reserve({ key: 'minute', windowStart, windowMs: 60_000, want: 1, max: 1 })
+      // A site's own keys may start with a number: it is not a window
+      await store.reserve({ key: '1700000000000:custom', windowStart, windowMs: 60_000, want: 1, max: 1 })
+
+      vi.setSystemTime(windowStart + 5 * day)
+      const other = new D1RateLimitStore({ database })
+      await other.reserve({ key: 'now', windowStart: Date.now(), windowMs: 60_000, want: 1, max: 1 })
+      const keys = async (): Promise<string[]> =>
+        (await database.prepare('SELECT key FROM trokky_rate_limits').all<{ key: string }>()).results.map(({ key }) => key)
+      await vi.waitFor(async () => expect(await keys()).toEqual(expect.not.arrayContaining(['minute', '1700000000000:custom'])))
+      expect((await keys()).some((key) => /^(minute|1700000000000:custom)$/.test(key))).toBe(false)
+      expect(await other.reserve(weekly)).toBe(0)
+      await store.release(weekly)
+      expect(await other.reserve(weekly)).toBe(1)
+    } finally {
+      vi.useRealTimers()
+      await dispose()
+    }
+  })
+
   it('drives a limiter end to end', async () => {
     const { store, dispose } = await d1()
+    // Mid-window, so that the minute does not turn between two calls
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-06-15T10:05:10Z') })
     try {
       const limiter = new RateLimiter({ windowMs: 60_000, maxRequests: 3, store, leaseSize: 1 })
       await limiter.checkRateLimit('login')
@@ -169,6 +199,7 @@ describe('D1RateLimitStore', () => {
       await limiter.checkRateLimit('login')
       await expect(limiter.checkRateLimit('login')).rejects.toThrow()
     } finally {
+      vi.useRealTimers()
       await dispose()
     }
   })

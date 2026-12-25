@@ -102,7 +102,7 @@ export interface AuthFlowState {
   /** The state token or session id the second request presents */
   id: string
   /** Which flow this belongs to, so one store can serve both */
-  kind: 'oauth' | 'passkey' | 'oauth2_device' | 'oauth2_code' | 'oauth2_grant_revoked'
+  kind: 'oauth' | 'passkey' | 'oauth2_device' | 'oauth2_code' | 'oauth2_grant_revoked' | 'mfa_challenge' | 'session_revoked'
   /** Flow-specific payload: the PKCE verifier, or the WebAuthn challenge */
   data: Record<string, unknown>
   /** ISO 8601 timestamp after which the state must not be accepted */
@@ -422,7 +422,8 @@ export interface DataStorageAdapter {
    *
    * @param id - The state or session identifier
    * @param kind - The flow the caller expects
-   * @returns The stored state, or null if unknown, expired or of another kind
+   * @returns The stored state, or null if unknown, expired or of another kind. A state of another
+   *          kind must be left in place: the caller chose the id, and it may name an ended session.
    * @throws Error if storage fails - callers must fail closed rather than
    *         continuing without having consumed the state
    */
@@ -446,6 +447,10 @@ export interface DataStorageAdapter {
    * read once when it completes. Holding them in the server process means a
    * restart between the two halves fails the sign-in, and that a second replica
    * cannot serve the second half at all.
+   *
+   * A record that something was revoked (`session_revoked`, `oauth2_grant_revoked`) is the
+   * exception: it outlives the tokens it refuses, so saving it again must never bring its expiry
+   * forward, also when two saves arrive together.
    *
    * @param state - The state to store, including its expiry
    * @throws Error if storage fails
