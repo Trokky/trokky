@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.6.6
+
+### Patch Changes
+
+- Updated dependencies [4c436b0]
+  - @trokky/trokky@3.6.6
+
 ## 3.6.5
 
 ### Patch Changes
