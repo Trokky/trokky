@@ -5,6 +5,7 @@
  * Templates are defined as methods for type safety and flexibility.
  */
 
+import { escapeHtml } from '../../core/utils/text.js'
 import type { TemplateRenderer, TemplateData, RenderedTemplate } from '../types.js'
 
 export interface BuiltInTemplateOptions {
@@ -472,13 +473,6 @@ If you believe this was in error or have questions, please contact our support t
    * Escape HTML special characters
    */
   private escapeHtml(text: string): string {
-    const map: Record<string, string> = {
-      '&': '&amp;',
-      '<': '&lt;',
-      '>': '&gt;',
-      '"': '&quot;',
-      "'": '&#039;',
-    }
-    return text.replace(/[&<>"']/g, (char) => map[char])
+    return escapeHtml(text)
   }
 }

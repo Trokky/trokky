@@ -129,6 +129,8 @@ export interface ExpressIntegration {
     app: any,
     options?: {
       apiPath?: string
+      /** Called after CORS and before the API: what is mounted here sees every request first */
+      beforeApi?: () => void
     }
   ) => void
 

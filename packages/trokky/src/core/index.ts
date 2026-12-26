@@ -29,8 +29,19 @@ export { DocumentValidator } from './validation/validator.js'
 
 // Security
 export { SecurityValidator } from './security/validation.js'
-export { RateLimiter, DEFAULT_OPERATION_LIMITS, type RateLimitConfig } from './security/rate-limiter.js'
+export { RateLimiter, DEFAULT_OPERATION_LIMITS, type RateLimitConfig, type AttemptLimit } from './security/rate-limiter.js'
 export { addressKey } from './security/client-address.js'
+export {
+  readForm,
+  checkForm,
+  resolveForm,
+  DEFAULT_FORM_LIMITS,
+  type PublicForm,
+  type FormField,
+  type FormLimit,
+  type FormProblem
+} from './security/public-form.js'
+export { cleanLine, cleanText, plainName, isEmailAddress, escapeHtml } from './utils/text.js'
 
 // OAuth (Google)
 export {

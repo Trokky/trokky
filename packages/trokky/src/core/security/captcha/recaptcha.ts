@@ -65,6 +65,8 @@ export class RecaptchaService implements CaptchaProvider {
           'Content-Type': 'application/x-www-form-urlencoded',
         },
         body: formData,
+        // A provider that does not answer must not hold the visitor's request
+        signal: AbortSignal.timeout(10_000),
       })
 
       if (!response.ok) {

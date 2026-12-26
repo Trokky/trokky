@@ -47,6 +47,7 @@ export type {
   RouteHandler,
   MiddlewareHandler,
 } from './config.js'
+export type { PublicForm, FormField, FormLimit, FormProblem } from '../../core/index.js'
 
 // Re-export commonly used types from dependencies
 export type { Router, Request, Response, NextFunction } from 'express'
