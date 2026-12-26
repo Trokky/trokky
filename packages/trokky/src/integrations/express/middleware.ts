@@ -1,4 +1,6 @@
-import express, { type Request, type Response, type NextFunction } from 'express'
+// Not through Express: a site can keep an older one, and before 1.20.9 one request could stop the server
+import bodyParser from 'body-parser'
+import type { Request, Response, NextFunction } from 'express'
 // Removed multer import - using edge-compatible busboy in adapter instead
 import { createLogger } from '../../core/index.js'
 import type { ExpressIntegrationConfig, ExpressMiddleware, ExpressErrorHandler } from './types.js'
@@ -85,7 +87,7 @@ export class TrokkyExpressMiddleware {
       }
       
       // Apply JSON parsing first
-      express.json({
+      bodyParser.json({
         limit: jsonLimit,
         strict: jsonConfig.strict !== false,
         ...jsonConfig
@@ -93,7 +95,7 @@ export class TrokkyExpressMiddleware {
         if (err) return next(err);
         
         // Then apply URL-encoded parsing
-        express.urlencoded({
+        bodyParser.urlencoded({
           limit: urlencodedLimit,
           extended: urlencodedConfig.extended !== false,
           ...urlencodedConfig
