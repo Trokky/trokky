@@ -1,5 +1,23 @@
 # @trokky/trokky
 
+## 3.6.7
+
+### Patch Changes
+
+- 10a79be: Public forms can be protected in the config, and a failing custom route no longer stops the server.
+
+  - **Public forms.** A route in `routes` takes `form`. `form: {}` asks for a valid CAPTCHA token, used once, and limits each visitor to 300 requests and 30 accepted forms an hour. List the `fields` and the handler gets those only in `req.body`, checked and cleaned, and one email address receives at most 5 accepted forms an hour. Past a limit the answer is `429` with `Retry-After`; a use is given back when the answer is a 5xx, as many times as the limit allows. Limits are kept in each process. A JSON or URL-encoded body can be 1 MB. `limits`, `maxBodySize`, `captcha: false` and `message` adjust all this.
+  - **A warning at start** names the custom routes that anyone can call and nothing limits. Give them `form`, or `auth`, or `form: false` when the route protects itself, as a signed webhook does.
+  - **Errors in custom routes.** A handler or a middleware that rejects now gives a 500. Before, the request never got an answer, and without `server.lifecycle.onError` Node stopped the process. `onError` still hears of these errors.
+  - **Emails with what visitors typed.** `escapeHtml`, `cleanLine` (for a subject), `cleanText` and `plainName` (a name that can't carry a link) are exported from `@trokky/trokky/mail`.
+  - **CAPTCHA.** Turnstile and reCAPTCHA checks give up after 10 seconds, and the token is refused. This also applies to sign-in.
+
+- fcec27e: Updates packages with known vulnerabilities. **Update soon: before this, one anonymous request could stop a server** (`body-parser` before 1.20.9, GHSA-27r3-jxmh-p828).
+
+  - `@trokky/trokky` now depends on `body-parser` 1.20.9 itself, so updating Trokky is enough for its own routes. If your own code calls `express.json()` or `express.urlencoded()`, it uses the copy that Express brings: run `npm update express body-parser`, then check that `npm ls body-parser` shows no version before 1.20.9 (or before 2.4.0 with Express 5).
+  - `sharp` 0.35.5 or later and `nodemailer` 10.1.4 or later, both optional. With SMTP, `timeout` (10 seconds by default) now also covers the wait for the server's greeting: raise it if your mail server is slow to answer.
+  - `react-router` 7.18.5 in Studio, and the MCP SDK 1.32 in `@trokky/mcp`.
+
 ## 3.6.6
 
 ### Patch Changes
