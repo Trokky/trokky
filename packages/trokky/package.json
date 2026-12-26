@@ -163,6 +163,7 @@
     "@simplewebauthn/server": "^13.2.2",
     "aws4fetch": "^1.0.20",
     "bcrypt": "^6.0.0",
+    "body-parser": "^1.20.9",
     "busboy": "^1.6.0",
     "cors": "^2.8.5",
     "express": "^4.21.2",
@@ -175,14 +176,15 @@
     "zod": "^3.25.0"
   },
   "optionalDependencies": {
-    "nodemailer": "^10.0.1",
+    "nodemailer": "^10.1.4",
     "pg": "^8.11.3",
     "resend": "^3.5.0",
-    "sharp": "^0.35.4"
+    "sharp": "^0.35.5"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20260914.1",
     "@types/bcrypt": "^6.0.0",
+    "@types/body-parser": "^1.19.6",
     "@types/busboy": "^1.5.4",
     "@types/cors": "^2.8.17",
     "@types/express": "^4.17.25",
@@ -193,11 +195,11 @@
     "@types/qrcode": "^1.5.6",
     "@types/sharp": "^0.31.1",
     "@types/supertest": "^7.2.0",
-    "@vitest/coverage-v8": "^4.1.0",
+    "@vitest/coverage-v8": "^4.1.12",
     "esbuild": "^0.21.5",
     "miniflare": "^4.20260730.0",
     "supertest": "^7.2.2",
     "typescript": "^5.3.3",
-    "vitest": "^4.1.0"
+    "vitest": "^4.1.12"
   }
 }

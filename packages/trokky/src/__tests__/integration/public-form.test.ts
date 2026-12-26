@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createServer as createNetServer, type AddressInfo } from 'node:net'
+import { request as httpRequest } from 'node:http'
+import { gzipSync } from 'node:zlib'
 import fs from 'fs-extra'
 import os from 'os'
 import path from 'path'
@@ -445,5 +447,30 @@ describe('custom routes without protection', () => {
     for (const path of ['/nested', '/nested-group/in']) expect((await post(path, {})).status, path).toBe(200)
     // Those that were unhandled rejections; '/sync' always was Express's own
     expect(onError).toHaveBeenCalledTimes(7)
+  })
+})
+
+describe('a compressed body followed by more bytes', () => {
+  it.each(['/api/auth/login', '/contact'])('does not stop the server on %s', async (path) => {
+    const uncaught = vi.fn()
+    const others = process.listeners('uncaughtException')
+    process.removeAllListeners('uncaughtException').on('uncaughtException', uncaught)
+    try {
+      const { server, post } = await serve([{ ...contact({ captcha: false }), path: '/contact' }])
+      const { port } = server.server.address() as AddressInfo
+      await new Promise<void>((resolve) => {
+        const req = httpRequest({ port, host: '127.0.0.1', path, method: 'POST', headers: { 'content-type': 'application/json', 'content-encoding': 'gzip' } }, (res) => res.resume())
+        req.on('error', () => undefined).on('close', resolve)
+        // A whole body and some padding: the parser is done. Then bytes it no longer expects.
+        req.write(Buffer.concat([gzipSync('{"a":1}'), Buffer.alloc(4)]))
+        setTimeout(() => req.end(Buffer.alloc(2000, 65)), 50)
+      })
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      expect(uncaught).not.toHaveBeenCalled()
+      expect((await post('/contact', {})).status).toBe(200)
+    } finally {
+      process.removeAllListeners('uncaughtException')
+      for (const listener of others) process.on('uncaughtException', listener)
+    }
   })
 })

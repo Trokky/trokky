@@ -77,9 +77,9 @@
   "devDependencies": {
     "@faker-js/faker": "^10.6.0",
     "@types/node": "^20.0.0",
-    "@vitest/coverage-v8": "^4.1.0",
+    "@vitest/coverage-v8": "^4.1.12",
     "typescript": "^5.0.0",
-    "vitest": "^4.1.0"
+    "vitest": "^4.1.12"
   },
   "peerDependencies": {
     "typescript": ">=4.5.0",

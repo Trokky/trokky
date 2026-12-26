@@ -2,7 +2,7 @@
  * The protection of a public form, around its handler: limits, CAPTCHA, and the checks on its fields.
  */
 
-import express from 'express'
+import bodyParser from 'body-parser'
 import type { ErrorRequestHandler, Request, Response } from 'express'
 import { addressKey, checkForm, createLogger, RateLimitError, readForm, resolveForm } from '../../core/index.js'
 import type { AttemptLimit, FormLimit, FormProblem, PublicForm, TrokkyCore } from '../../core/index.js'
@@ -153,7 +153,7 @@ export function protectForm(
 
   const limit = form.maxBodySize ?? '1mb'
   return {
-    guard: [limitRequests, express.json({ limit }), express.urlencoded({ limit, extended: true }), unreadable, onError],
+    guard: [limitRequests, bodyParser.json({ limit }), bodyParser.urlencoded({ limit, extended: true }), unreadable, onError],
     check,
     onError
   }
