@@ -51,3 +51,6 @@ export type {
 // Notification service
 export { MailNotificationService } from './notification-service.js'
 export type { MailNotificationConfig } from './notification-service.js'
+
+// For the emails a site writes itself with what visitors typed
+export { cleanLine, cleanText, plainName, escapeHtml } from '../core/utils/text.js'

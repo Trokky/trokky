@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import express from 'express'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
 import '../../adapters/filesystem-data/index.js'
 import '../../adapters/filesystem-media/index.js'
 import { addressKey } from '../../core/security/client-address.js'
@@ -171,7 +171,7 @@ describe('verifyCaptcha without a provider', () => {
 
 describe('security.rateLimit in the Express config', () => {
   const root = mkdtempSync(path.join(tmpdir(), 'trokky-limits-'))
-  afterEach(() => rmSync(root, { recursive: true, force: true }))
+  afterAll(() => rmSync(root, { recursive: true, force: true }))
 
   const base = {
     schemas: [{ name: 'page', title: 'Page', type: 'document' as const, fields: [{ name: 'title', type: 'string' }] }],

@@ -71,7 +71,7 @@ export class TrokkyExpress {
     const middleware = this.middleware.getMiddleware()
 
     // Create auto-mount function
-    const mount = (app: any, options?: { apiPath?: string }) => {
+    const mount = (app: any, options?: { apiPath?: string; beforeApi?: () => void }) => {
       if (options && 'studioPath' in (options as object)) {
         throw new Error(
           "mount() no longer takes 'studioPath': since 3.0 the site mounts Studio itself with studioRouter() from '@trokky/studio/express'."
@@ -110,6 +110,8 @@ export class TrokkyExpress {
         })
         app.use(cors(this.config.server.cors))
       }
+
+      options?.beforeApi?.()
 
       this.logger.info('Mounting Trokky routers', { apiPath })
 

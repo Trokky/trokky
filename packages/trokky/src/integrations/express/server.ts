@@ -13,11 +13,12 @@
  * ```
  */
 
-import express, { Express, Router } from 'express'
+import express, { Express, Router, type ErrorRequestHandler, type NextFunction, type Request, type Response } from 'express'
 import { createLogger } from '../../core/index.js'
 import { webhookSafeEvent } from '../../core/events/event-bus.js'
 import { MailService, MailNotificationService, BuiltInTemplateRenderer } from '../../mail/index.js'
 import { TrokkyExpress } from './integration.js'
+import { protectForm } from './public-form.js'
 import { withDefaults, resolveStudioUrl } from './config.js'
 import type {
   TrokkyConfig,
@@ -132,8 +133,13 @@ export async function startServer(
 
   // Mount Trokky routes
   const apiPath = fullConfig.server.basePath || '/api'
+  const forms = await ProtectedForms.prepare(fullConfig.routes ?? [], integration)
 
-  integration.mount(app, { apiPath })
+  integration.mount(app, {
+    apiPath,
+    // After CORS, so that a browser can read a refusal
+    beforeApi: () => forms.mountGuards(app),
+  })
   logger.info('Trokky routes mounted', { apiPath })
 
   // Initialize mail service if configured
@@ -153,7 +159,7 @@ export async function startServer(
 
   // Mount custom routes if configured
   if (fullConfig.routes && fullConfig.routes.length > 0) {
-    mountCustomRoutes(app, fullConfig.routes, integration)
+    mountCustomRoutes(app, fullConfig.routes, integration, forms, fullConfig.server.lifecycle?.onError)
   }
 
   // Add health endpoint
@@ -449,12 +455,114 @@ async function dispatchWebhook(
 // CUSTOM ROUTES MOUNTING
 // =============================================================================
 
+type FormProtection = ReturnType<typeof protectForm>
+type ErrorHook = (error: Error) => void | Promise<void>
+type AnyHandler = MiddlewareHandler | ErrorRequestHandler
+
+function routeName(route: CustomRoute, group?: RouteGroup): string {
+  return `${route.method} ${group?.prefix ?? ''}${route.path}`
+}
+
+/** The protected forms of a server: read before anything is mounted, so that a mistake stops the start */
+class ProtectedForms {
+  // By name: the same route object can be in two groups
+  private readonly forms = new Map<string, FormProtection>()
+  private readonly guarded = new WeakMap<Request, FormProtection | undefined>()
+
+  private constructor(private readonly routes: (CustomRoute | RouteGroup)[]) {}
+
+  static async prepare(routes: (CustomRoute | RouteGroup)[], integration: ExpressIntegration): Promise<ProtectedForms> {
+    const result = new ProtectedForms(routes)
+    for (const entry of routes) {
+      if (!isRouteGroup(entry)) await result.add(entry, integration)
+      else for (const route of entry.routes) await result.add(route, integration, entry)
+    }
+    return result
+  }
+
+  private async add(route: CustomRoute, integration: ExpressIntegration, group?: RouteGroup): Promise<void> {
+    if (!route.form) return
+    const name = routeName(route, group)
+    if (route.method === 'GET') throw new Error(`Form ${name}: a form is sent with POST, PUT, PATCH or DELETE, not GET`)
+    const core = integration.core
+    if (!core) throw new Error(`Form ${name}: Trokky is not initialized`)
+    if (this.forms.has(name)) throw new Error(`Form ${name} is declared twice`)
+    this.forms.set(name, protectForm(route.form, name, core))
+
+    // Without a provider the engine decides, by its environment, whether a form may go without
+    if (route.form.captcha !== false && !core.getCaptchaProvider() && !(await core.verifyCaptcha('')).success) {
+      logger.error(`Form ${name} refuses everyone: no working CAPTCHA is configured. Set \`captcha\`, or \`form.captcha: false\` to go without.`)
+    }
+  }
+
+  get(route: CustomRoute, group?: RouteGroup): FormProtection | undefined {
+    return route.form ? this.forms.get(routeName(route, group)) : undefined
+  }
+
+  /**
+   * Put the guards in front of the API. The custom routes are all laid out again in their order,
+   * in the same kind of routers: the guard that runs is the one of the route that will answer, and
+   * no way of writing a path gets around it.
+   */
+  mountGuards(app: Express): void {
+    if (this.forms.size === 0) return
+    const guards = Router()
+    for (const entry of this.routes) {
+      if (!isRouteGroup(entry)) {
+        this.guard(guards, entry)
+        continue
+      }
+      const router = Router()
+      for (const route of entry.routes) this.guard(router, route, entry)
+      guards.use(entry.prefix, router)
+    }
+    // A router answers OPTIONS by itself, before the CORS middleware of the site has seen it
+    app.use((req, res, next) => (req.method === 'OPTIONS' ? next() : guards(req, res, next)))
+  }
+
+  private guard(target: Router, route: CustomRoute, group?: RouteGroup): void {
+    const protection = this.get(route, group)
+    const first: MiddlewareHandler = (req, _res, next) => {
+      if (this.guarded.has(req)) return next('route')
+      this.guarded.set(req, protection)
+      next()
+    }
+    const guard = (protection?.guard ?? []).map((handler) => catchErrors(handler))
+    ;(target as any)[route.method.toLowerCase()](route.path, first, ...guard)
+  }
+
+  /** The guard again in the route itself, for a request that another route passed on to this one */
+  passedOn(protection: FormProtection): AnyHandler[] {
+    return protection.guard.map((handler) => {
+      // Those that answer errors only run after one
+      if (handler.length > 3) return handler
+      return catchErrors((req: Request, res: Response, next: NextFunction) =>
+        this.guarded.get(req) === protection ? next() : (handler as MiddlewareHandler)(req, res, next)
+      )
+    })
+  }
+
+  /** For the errors of a group's middleware: Express does not show those to the route */
+  readonly onError: ErrorRequestHandler = (error, req, res, next) => {
+    const protection = this.guarded.get(req)
+    if (protection) protection.onError(error, req, res, next)
+    else next(error)
+  }
+}
+
 function mountCustomRoutes(
   app: Express,
   routes: (CustomRoute | RouteGroup)[],
-  integration: ExpressIntegration
+  integration: ExpressIntegration,
+  forms: ProtectedForms,
+  onError?: ErrorHook
 ): void {
   let mountedCount = 0
+  const unprotected: string[] = []
+  const mount = (target: Express | Router, route: CustomRoute, group?: RouteGroup): void => {
+    if (!mountRoute(target, route, integration, forms, forms.get(route, group), onError, group?.auth)) unprotected.push(routeName(route, group))
+    mountedCount++
+  }
 
   for (const routeOrGroup of routes) {
     if (isRouteGroup(routeOrGroup)) {
@@ -463,42 +571,109 @@ function mountCustomRoutes(
 
       // Apply group middleware
       if (routeOrGroup.middleware) {
-        for (const mw of routeOrGroup.middleware) {
-          router.use(mw)
+        for (const mw of flatten(routeOrGroup.middleware)) {
+          router.use(catchErrors(mw, onError))
         }
       }
 
       // Mount routes in group
       for (const route of routeOrGroup.routes) {
-        mountRoute(router, route, integration, routeOrGroup.auth)
-        mountedCount++
+        mount(router, route, routeOrGroup)
       }
+
+      router.use(forms.onError)
 
       app.use(routeOrGroup.prefix, router)
       logger.debug(`Mounted route group: ${routeOrGroup.prefix}`)
     } else {
       // Handle individual route
-      mountRoute(app, routeOrGroup, integration)
-      mountedCount++
+      mount(app, routeOrGroup)
     }
   }
 
   logger.info(`Mounted ${mountedCount} custom routes`)
+  if (unprotected.length > 0) {
+    logger.warn(
+      `Anyone can call these routes, as often as they like: ${unprotected.join(', ')}. Add \`form: {}\` to a public ` +
+        'form for a CAPTCHA and limits, `auth` to a route for signed-in users, or `form: false` when the route protects itself.'
+    )
+  }
 }
 
+/**
+ * Express 4 does not see a promise that fails, and Node then stops the process: one request
+ * could take the whole site down.
+ */
+function catchErrors(handler: AnyHandler, onError?: ErrorHook): AnyHandler {
+  const run = (result: unknown, req: Request, res: Response, next: NextFunction): void => {
+    if (typeof (result as Promise<void> | undefined)?.then !== 'function') return
+    (result as Promise<void>).then(undefined, (reason) => {
+      const error = asError(reason)
+      // The site's own hook heard of these when they were unhandled rejections
+      Promise.resolve()
+        .then(() => onError?.(error))
+        .catch((failure) => logger.error('server.lifecycle.onError failed', failure))
+      // Answered already: nobody is waiting for this one
+      if (res.writableEnded) logger.error(`${req.method} ${req.path} failed after its answer`, error)
+      else next(error)
+    })
+  }
+
+  // Four arguments make an error handler: Express recognises them by their number
+  if (handler.length > 3) {
+    return (error: unknown, req: Request, res: Response, next: NextFunction) => {
+      try {
+        run((handler as ErrorRequestHandler)(error, req, res, next), req, res, next)
+      } catch (reason) {
+        next(asError(reason))
+      }
+    }
+  }
+  return (req: Request, res: Response, next: NextFunction) => {
+    try {
+      run((handler as MiddlewareHandler)(req, res, next), req, res, next)
+    } catch (reason) {
+      next(asError(reason))
+    }
+  }
+}
+
+/** Express goes on to the next handler when an error is empty, or the word 'route' */
+function asError(reason: unknown): Error {
+  return typeof reason === 'object' && reason !== null ? (reason as Error) : new Error(String(reason ?? 'Failed without a reason'))
+}
+
+/** Express takes lists in lists, so sites may have some */
+function flatten(handlers: MiddlewareHandler[]): MiddlewareHandler[] {
+  const flat = handlers.flat(Infinity) as MiddlewareHandler[]
+  if (flat.some((handler) => typeof handler !== 'function')) throw new Error('A custom route or its group has a middleware or handler that is not a function')
+  return flat
+}
+
+/** Returns false when anyone can call the route and nothing limits it */
 function mountRoute(
   target: Express | Router,
   route: CustomRoute,
   integration: ExpressIntegration,
+  forms: ProtectedForms,
+  protection: FormProtection | undefined,
+  onError: ErrorHook | undefined,
   groupAuth?: boolean | 'admin' | 'public'
-): void {
-  const { path, method, handler, middleware = [], auth } = route
+): boolean {
+  const { path, method, handler, middleware = [], auth, form } = route
 
   // Determine auth requirement (route-level overrides group-level)
   const authRequirement = auth ?? groupAuth ?? 'public'
 
   // Build middleware chain
-  const middlewareChain = [...middleware]
+  const middlewareChain: AnyHandler[] = flatten(middleware).map((mw) => catchErrors(mw, onError))
+  const handlers: AnyHandler[] = flatten([handler as MiddlewareHandler]).map((each) => catchErrors(each, onError))
+
+  if (protection) {
+    middlewareChain.unshift(...forms.passedOn(protection))
+    handlers.unshift(catchErrors(protection.check, onError))
+    handlers.push(protection.onError)
+  }
 
   // Add auth middleware if required
   if (authRequirement === true || authRequirement === 'admin') {
@@ -540,14 +715,14 @@ function mountRoute(
     middlewareChain.unshift(authMiddleware as any)
   }
 
-  // Add the handler
-  const handlers = [...middlewareChain, handler]
+  handlers.unshift(...middlewareChain)
 
   // Mount based on method
   const lowerMethod = method.toLowerCase() as 'get' | 'post' | 'put' | 'delete' | 'patch'
   ;(target as any)[lowerMethod](path, ...handlers)
 
   logger.debug(`Mounted route: ${method} ${path}`, { auth: authRequirement })
+  return method === 'GET' || form !== undefined || authRequirement === true || authRequirement === 'admin'
 }
 
 function isRouteGroup(route: CustomRoute | RouteGroup): route is RouteGroup {

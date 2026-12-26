@@ -5,7 +5,7 @@
  * both directly in TrokkyExpress.setup() and via trokky.config.ts files.
  */
 
-import type { ContentSchema, UserRole, TrokkyStorageAdapters, DataStorageAdapter, MediaStorageAdapter, PasskeyConfig } from '../../core/index.js'
+import type { ContentSchema, UserRole, TrokkyStorageAdapters, DataStorageAdapter, MediaStorageAdapter, PasskeyConfig, PublicForm } from '../../core/index.js'
 import type { MailAdapter, TemplateRenderer } from '../../mail/index.js'
 import { SET_JWT_SECRET } from '../../core/security/jwt-secret.js'
 import type { Request, Response, NextFunction, Express } from 'express'
@@ -570,6 +570,12 @@ export interface CustomRoute {
    * - 'public': No authentication required (default)
    */
   auth?: boolean | 'admin' | 'public'
+  /**
+   * Protect a form that anyone can send: CAPTCHA, limits per visitor and email address, and
+   * checks on its fields. `{}` is enough to start. `false` says that this route protects itself
+   * another way (a signed webhook, for example), and silences the warning at start.
+   */
+  form?: PublicForm | false
   /** Route description (for documentation) */
   description?: string
 }

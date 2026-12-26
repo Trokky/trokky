@@ -2,7 +2,7 @@ import { detectCryptoAdapter, type CryptoAdapter, type CryptoAdapterOptions } fr
 import { SecurityValidator } from '../security/validation.js'
 import { SchemaRegistry } from '../schema/registry.js'
 import { DocumentValidator } from '../validation/validator.js'
-import { RateLimiter, RateLimitConfig } from '../security/rate-limiter.js'
+import { RateLimiter, RateLimitConfig, type AttemptLimit } from '../security/rate-limiter.js'
 import { IdGenerator } from '../utils/id-generator.js'
 import { createLogger } from '../utils/logger.js'
 import { createImageProcessor, type ImageProcessor, type ImageProcessorConfig } from '../media/image-processor.js'
@@ -553,6 +553,15 @@ export class TrokkyCore {
     if (this.rateLimiter) {
       await this.rateLimiter.checkRateLimit(operation, context)
     }
+  }
+
+  /**
+   * Take one use from each of `limits`, or throw RateLimitError and take none. Call the returned
+   * function to give them back. Stays on when `security.rateLimit.enabled` is false: whoever
+   * calls it names the limits it wants.
+   */
+  public async reserveAttempt(operation: string, limits: AttemptLimit[]): Promise<() => Promise<void>> {
+    return this.attemptLimiter.reserveAttempt(operation, limits)
   }
 
   /**
@@ -1354,9 +1363,8 @@ export class TrokkyCore {
 
   /**
    * Get or create the CAPTCHA provider instance
-   * @private
    */
-  private getCaptchaProvider(): CaptchaProvider | null {
+  public getCaptchaProvider(): CaptchaProvider | null {
     return this.captchaService.getCaptchaProvider()
   }
 
