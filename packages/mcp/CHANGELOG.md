@@ -1,5 +1,7 @@
 # @trokky/mcp
 
+## 3.6.8
+
 ## 3.6.7
 
 ### Patch Changes
