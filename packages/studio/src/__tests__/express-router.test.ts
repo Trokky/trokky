@@ -6,10 +6,14 @@
  * a 404 for unknown assets, non-GET requests left to the next handler, and a
  * bootstrap config that reflects where the router was actually mounted.
  */
+import { rmSync, symlinkSync } from 'node:fs'
+import { get } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { fileURLToPath } from 'node:url'
 import { describe, it, expect } from 'vitest'
 import express from 'express'
 import request from 'supertest'
-import { studioRouter } from '../server/express.js'
+import { getStudioAsset, studioRouter } from '../server/express.js'
 
 function bootstrap(html: string): Record<string, any> {
   const m = html.match(/window\.TROKKY_CONFIG = (\{.*?\});/s)
@@ -103,5 +107,58 @@ describe('studioRouter', () => {
 
     expect((await request(app).get('/')).status).toBe(404)
     expect((await request(app).get('/api/health')).status).toBe(404)
+  })
+})
+
+describe('getStudioAsset', () => {
+  it('serves the files of the assets folder and nothing outside it', async () => {
+    const app = express()
+    app.use('/studio', studioRouter())
+    const [, script] = (await request(app).get('/studio')).text.match(/assets\/([^"]+\.js)/)!
+    expect(getStudioAsset(script)?.contentType).toBe('application/javascript')
+
+    for (const up of ['../', '....//', '..././', '/../', './../']) {
+      for (const file of ['index.html', 'package.json', '../package.json']) {
+        for (let depth = 1; depth <= 4; depth++) expect(getStudioAsset(up.repeat(depth) + file)).toBeNull()
+      }
+    }
+    for (const path of ['', '.', '..', '/', '/etc/hosts', '../assets-other/x']) expect(getStudioAsset(path)).toBeNull()
+    expect(getStudioAsset(`x/../${script}`)).not.toBeNull()
+  })
+
+  it('protects both ways to mount the Studio', async () => {
+    const { createStudio } = await import('../index.js')
+    const old = await createStudio({ apiRouter: express.Router(), schemas: [] } as unknown as Parameters<typeof createStudio>[0])
+    for (const router of [studioRouter(), old.router]) {
+      const app = express()
+      app.use('/studio', router)
+      const [, script] = (await request(app).get('/studio/')).text.match(/assets\/([^"]+\.js)/) ?? []
+      const res = await request(app).get(`/studio/assets/${script}`)
+      expect(res.status).toBe(200)
+      expect(res.headers['content-type']).toMatch(/application\/javascript/)
+
+      // As typed: the test client would tidy up the path
+      const server = app.listen(0, '127.0.0.1')
+      await new Promise((resolve) => server.once('listening', resolve))
+      const { port } = server.address() as AddressInfo
+      for (const path of ['../index.html', '....//index.html', '..././index.html', '..%2findex.html', '%2e%2e/index.html']) {
+        const status = await new Promise((resolve, reject) => {
+          get({ host: '127.0.0.1', port, path: `/studio/assets/${path}` }, (answer) => { answer.resume(); resolve(answer.statusCode) }).on('error', reject)
+        })
+        expect([path, status]).toEqual([path, 404])
+      }
+      server.close()
+    }
+  })
+
+  it('does not follow a link out of the folder', () => {
+    const link = fileURLToPath(new URL('../../dist/assets/link-for-test', import.meta.url))
+    rmSync(link, { force: true })
+    symlinkSync(fileURLToPath(new URL('../../package.json', import.meta.url)), link)
+    try {
+      expect(getStudioAsset('link-for-test')).toBeNull()
+    } finally {
+      rmSync(link, { force: true })
+    }
   })
 })

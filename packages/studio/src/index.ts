@@ -4,6 +4,7 @@
  * A clean, maintainable Studio for Trokky CMS that works with API routers.
  */
 
+import { getStudioAsset } from './server/assets.js'
 import type { Request, Response } from 'express';
 import { createStudioLogger } from './utils/logger.js';
 
@@ -233,41 +234,14 @@ function serveStudioHTML(config: StudioConfig) {
  * Serve Studio static assets
  */
 function serveStudioAssets() {
-  return async (req: Request, res: Response) => {
-    try {
-      // Assets handling only works in Node.js environment
-      const { createRequire } = await import('module');
-      const require = createRequire(import.meta.url);
-      const url = require('url');
-      const path = require('path');
-      
-      const currentFile = url.fileURLToPath(import.meta.url);
-      const currentDir = path.dirname(currentFile);
-      
-      // Check if we're running from TypeScript source or compiled dist
-      const isTypeScript = currentFile.includes('/src/');
-      const assetPath = isTypeScript 
-        ? path.join(currentDir, '..', req.path)  // From src/ to dist/
-        : path.join(currentDir, req.path);       // Already in dist/
-      
-      // Set proper MIME types
-      const ext = path.extname(req.path);
-      if (ext === '.css') {
-        res.setHeader('Content-Type', 'text/css');
-      } else if (ext === '.js') {
-        res.setHeader('Content-Type', 'application/javascript');
-      }
-      
-      res.sendFile(assetPath, (err: any) => {
-        if (err) {
-          console.error('[ERROR] Failed to serve asset:', req.path, err.message);
-          res.status(404).json({ error: 'Asset not found' });
-        }
-      });
-    } catch (e) {
-      // Return 404 for asset not found
+  return (req: Request, res: Response) => {
+    const asset = getStudioAsset(req.path.slice('/assets/'.length));
+    if (!asset) {
       res.status(404).json({ error: 'Asset not found' });
+      return;
     }
+    res.setHeader('Content-Type', asset.contentType);
+    res.send(asset.content);
   };
 }
 
