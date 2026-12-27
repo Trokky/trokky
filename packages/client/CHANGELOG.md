@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.6.8
+
+### Patch Changes
+
+- @trokky/trokky@3.6.8
+
 ## 3.6.7
 
 ### Patch Changes
