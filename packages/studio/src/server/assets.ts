@@ -5,8 +5,8 @@
  * Studio HTML and assets without needing to resolve package paths.
  */
 
-import { readFileSync, existsSync } from 'fs'
-import { join, dirname, extname } from 'path'
+import { readFileSync, existsSync, realpathSync } from 'fs'
+import { join, dirname, extname, resolve, sep } from 'path'
 import { fileURLToPath } from 'url'
 
 import { STUDIO_FAVICON } from './document.js'
@@ -177,10 +177,14 @@ export function getStudioAsset(
   assetPath: string
 ): { content: Buffer; contentType: string } | null {
   try {
-    const safePath = assetPath.replace(/\.\.\//g, '') // Prevent directory traversal
-    const fullAssetPath = join(distDir, 'assets', safePath)
-
-    if (!existsSync(fullAssetPath)) {
+    // Only files inside the assets folder, whatever the path looks like and wherever a link leads
+    const assetsDir = realpathSync(join(distDir, 'assets'))
+    const requested = resolve(assetsDir, `./${assetPath}`)
+    if (!requested.startsWith(assetsDir + sep) || !existsSync(requested)) {
+      return null
+    }
+    const fullAssetPath = realpathSync(requested)
+    if (!fullAssetPath.startsWith(assetsDir + sep)) {
       return null
     }
 
