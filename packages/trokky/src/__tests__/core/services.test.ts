@@ -73,7 +73,7 @@ function createHarness(): ServiceHarness {
     config,
     logger,
     getUser: id => dataAdapter.getUser(id),
-    getUserByUsername: username => dataAdapter.getUserByUsername(username),
+    getUserByLogin: login => userService.getUserByLogin(login),
     updateUser: (id, userData) => userService.updateUser(id, userData),
     validateAppToken: token => tokenService.validateAppToken(token),
     logAuditEvent,

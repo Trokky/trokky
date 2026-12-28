@@ -930,6 +930,10 @@ export function describeDataAdapterConformance(name: string, hooks: DataAdapterC
         expect(found!.id).toBe('user-1')
       })
 
+      it('finds a user by email whatever its capitals', async () => {
+        expect((await adapter.getUserByEmail('Ada@Example.COM'))?.id).toBe('user-1')
+      })
+
       it('returns null for an unknown email', async () => {
         expect(await adapter.getUserByEmail('nobody@example.com')).toBeNull()
       })

@@ -121,7 +121,8 @@ export async function requestPasswordReset(
       throw new InvalidInputError('Email is required', 'email')
     }
 
-    SecurityValidator.validateEmail(body.email)
+    const email = typeof body.email === 'string' ? body.email.trim() : body.email
+    SecurityValidator.validateEmail(email)
 
     // Validate CAPTCHA if required
     const { validateCaptcha, getClientIp } = await import('./captcha.js')
@@ -131,18 +132,18 @@ export async function requestPasswordReset(
     // Limits: DEFAULT_OPERATION_LIMITS in core/security/rate-limiter.ts
     const address = addressKey(req.ip)
     if (address) await core.checkRateLimit('password-reset-ip', { address })
-    await core.checkRateLimit('password-reset', { email: body.email.trim().toLowerCase() })
+    await core.checkRateLimit('password-reset', { email: email.toLowerCase() })
 
-    logger.info('Password reset requested', { email: body.email })
+    logger.info('Password reset requested', { email })
 
     // Find user by email using public API
-    const user = await core.getUserByEmail(body.email)
+    const user = await core.getUserByEmail(email)
 
     // SECURITY: Don't reveal if user exists or not
     // Always return success to prevent email enumeration
     if (!user) {
       logger.debug('Password reset requested for non-existent user', {
-        email: body.email,
+        email,
       })
       return {
         status: 200,
@@ -158,7 +159,7 @@ export async function requestPasswordReset(
     if (!user.isActive) {
       logger.warn('Password reset requested for inactive user', {
         userId: user.id,
-        email: body.email,
+        email,
       })
       return {
         status: 200,

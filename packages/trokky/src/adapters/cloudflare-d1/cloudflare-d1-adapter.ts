@@ -45,6 +45,7 @@ import type {
   D1DocumentRow,
   D1UserRow
 } from './types.js'
+import { findByEmail } from '../../core/utils/find-by-email.js'
 
 /** Field names allowed in a sort or filter position. */
 const FIELD_PATTERN = /^[a-zA-Z0-9_.\-]+$/
@@ -713,24 +714,29 @@ export class CloudflareD1Adapter implements DataStorageAdapter {
     }
   }
 
-  private async findUserBy(column: 'username' | 'email', value: string): Promise<User | null> {
-    if (!value || typeof value !== 'string') {
-      throw new InvalidInputError(`A ${column} is required`, column)
+  public async getUserByUsername(username: string): Promise<User | null> {
+    if (!username || typeof username !== 'string') {
+      throw new InvalidInputError('A username is required', 'username')
     }
     await this.ready()
     const row = await this.db
-      .prepare(`SELECT * FROM ${this.table('users')} WHERE ${column} = ?`)
-      .bind(value)
+      .prepare(`SELECT * FROM ${this.table('users')} WHERE username = ?`)
+      .bind(username)
       .first<D1UserRow>()
     return row ? this.mapRowToUser(row) : null
   }
 
-  public async getUserByUsername(username: string): Promise<User | null> {
-    return this.findUserBy('username', username)
-  }
-
   public async getUserByEmail(email: string): Promise<User | null> {
-    return this.findUserBy('email', email)
+    if (!email || typeof email !== 'string') {
+      throw new InvalidInputError('An email is required', 'email')
+    }
+    await this.ready()
+    const { results } = await this.db
+      .prepare(`SELECT * FROM ${this.table('users')} WHERE lower(email) = lower(?)`)
+      .bind(email)
+      .all<D1UserRow>()
+    const row = findByEmail(results ?? [], email, (user) => user.created_at)
+    return row ? this.mapRowToUser(row) : null
   }
 
   public async isUsernameAvailable(username: string): Promise<boolean> {

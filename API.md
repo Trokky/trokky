@@ -74,7 +74,7 @@ All responses use the standard format:
 
 | Method | Path | Description |
 |--------|------|-------------|
-| POST | `/auth/login` | Login with username/password |
+| POST | `/auth/login` | Login with username or email, and password |
 | POST | `/auth/logout` | Logout and invalidate token |
 | GET | `/auth/me` | Get current authenticated user |
 | POST | `/auth/validate` | Validate a token |

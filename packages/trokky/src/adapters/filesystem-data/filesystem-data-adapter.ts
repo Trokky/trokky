@@ -29,6 +29,7 @@ import {
   AUDIT_OPERATIONS
 } from '../../core/index.js'
 import { FilesystemDataAdapterConfig, DocumentFile, UserFile, AppTokenFile, AuditLogFile, OAuthProviderFile } from './types.js'
+import { findByEmail } from '../../core/utils/find-by-email.js'
 
 /** Lock key for createFirstUser: a name no user id can collide with. */
 const FIRST_USER_LOCK = '\u0000first-user'
@@ -672,7 +673,7 @@ export class FilesystemDataAdapter implements DataStorageAdapter {
   public async getUserByEmail(email: string): Promise<User | null> {
     try {
       const users = await this.listUsers()
-      return users.find(user => user.email === email) || null
+      return findByEmail(users, email, (user) => user.createdAt)
     } catch (error) {
       this.logger.error(`Failed to get user by email ${email}`, error)
       throw new Error(`Failed to get user by email: ${error instanceof Error ? error.message : 'Unknown error'}`)
