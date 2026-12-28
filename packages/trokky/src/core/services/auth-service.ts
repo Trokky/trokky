@@ -25,7 +25,8 @@ export interface AuthServiceDependencies {
   config: TrokkyConfig
   logger: TrokkyLogger
   getUser: (id: string) => Promise<User | null>
-  getUserByUsername: (username: string) => Promise<User | null>
+  /** By username or email */
+  getUserByLogin: (login: string) => Promise<User | null>
   updateUser: (id: string, userData: UpdateUserData) => Promise<User>
   /** Whether the grant an OAuth2 token was issued under still stands (not revoked, not lapsed) */
   isOAuth2GrantLive?: (user: User, grantId: string) => Promise<boolean>
@@ -321,14 +322,16 @@ export class AuthService {
    * Authentication result types for MFA support
    */
   public async authenticateUser(
-    username: string,
+    login: string,
     password: string,
     options: { rememberMe?: boolean; deviceId?: string } = {}
   ): Promise<AuthenticationResult | null> {
     try {
-      // Get user by username
-      let user = await this.deps.getUserByUsername(username)
+      let user = await this.deps.getUserByLogin(login)
       if (!user || !user.isActive) {
+        // As much work as for a real account, or the time taken would tell who has one (it still
+        // does for a hash in an older format, until its owner's next sign-in upgrades it)
+        await this.hashPassword(password).catch(() => undefined)
         return null
       }
 

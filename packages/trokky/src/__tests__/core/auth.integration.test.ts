@@ -101,7 +101,7 @@ describe('TrokkyCore authentication integration', () => {
       }
     })
 
-    it('should not authenticate with an email address (username only)', async () => {
+    it('should authenticate with an email address', async () => {
       const password = 'TestPassword123!'
       await createTestUser(core, {
         username: 'emailuser',
@@ -109,7 +109,8 @@ describe('TrokkyCore authentication integration', () => {
         password
       })
 
-      await expect(core.authenticateUser('emailtest@example.com', password)).resolves.toBeNull()
+      await expect(core.authenticateUser('emailtest@example.com', password)).resolves.toMatchObject({ type: 'success' })
+      await expect(core.authenticateUser('other@example.com', password)).resolves.toBeNull()
     })
 
     it('should reject authentication with a wrong password', async () => {

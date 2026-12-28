@@ -358,7 +358,7 @@ export class TrokkyCore {
       config: this.config,
       logger: this.logger,
       getUser: (id) => this.getUser(id),
-      getUserByUsername: (username) => this.getUserByUsername(username),
+      getUserByLogin: (login) => this.userService.getUserByLogin(login),
       updateUser: (id, userData) => this.updateUser(id, userData),
       isOAuth2GrantLive: (user, grantId) => this.oauth2ServerService.isGrantLive(user, grantId),
       // Adapters that support a conditional write set updatedAt themselves
@@ -570,8 +570,11 @@ export class TrokkyCore {
    *
    * Counted per visitor address, and per account from that address. Never per account alone: a
    * stranger could then lock anybody out. Without an address nothing can be counted fairly.
+   *
+   * An account's username and email count apart: one count for both would tell a stranger that
+   * they belong together. The count per address bounds the two.
    */
-  public async reserveSignInAttempt(username: string, ip?: string): Promise<() => Promise<void>> {
+  public async reserveSignInAttempt(login: string, ip?: string): Promise<() => Promise<void>> {
     if (this.config.security?.rateLimitEnabled === false) return async () => undefined
     const address = addressKey(ip)
     if (!address) {
@@ -586,7 +589,7 @@ export class TrokkyCore {
       'sign-in',
       [
         { key: `address:${address}`, windowMs, maxRequests: 50 },
-        { key: `account:${address}:${username.trim().toLowerCase()}`, windowMs, maxRequests: 10 }
+        { key: `account:${address}:${login.trim().toLowerCase()}`, windowMs, maxRequests: 10 }
       ],
       'Too many failed sign-in attempts. Please try again in a few minutes.'
     )
@@ -1123,11 +1126,11 @@ export class TrokkyCore {
    * Authentication result types for MFA support
    */
   public async authenticateUser(
-    username: string,
+    login: string,
     password: string,
     options: { rememberMe?: boolean; deviceId?: string } = {}
   ): Promise<AuthenticationResult | null> {
-    return this.authService.authenticateUser(username, password, options)
+    return this.authService.authenticateUser(login, password, options)
   }
 
   /**

@@ -37,6 +37,7 @@ import type {
   SettingsRow,
   MigrationRow
 } from './types.js'
+import { findByEmail } from '../../core/utils/find-by-email.js'
 
 /**
  * Serialise a value for a JSONB column. `undefined` and `null` both become SQL NULL, which
@@ -1031,16 +1032,12 @@ export class PostgresDataAdapter implements DataStorageAdapter {
     }
 
     const result = await this.query(
-      `SELECT * FROM ${this.tableName('users')} WHERE email = $1`,
+      `SELECT * FROM ${this.tableName('users')} WHERE lower(email COLLATE "C") = lower($1 COLLATE "C")`,
       [email]
     )
 
-    if (result.rows.length === 0) {
-      return null
-    }
-
-    const row: UserRow = result.rows[0]
-    return this.mapRowToUser(row)
+    const row = findByEmail(result.rows as UserRow[], email, (user) => user.created_at)
+    return row ? this.mapRowToUser(row) : null
   }
 
   async isUsernameAvailable(username: string): Promise<boolean> {

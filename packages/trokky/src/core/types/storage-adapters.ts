@@ -292,7 +292,7 @@ export interface DataStorageAdapter {
   getUserByUsername(username: string): Promise<User | null>
   
   /**
-   * Find user by email address (for authentication and uniqueness checks)
+   * Find user by email address (for authentication and uniqueness checks), whatever its capitals
    * @param email - The email address to search for
    * @returns The user or null if not found
    * @throws Error if storage fails

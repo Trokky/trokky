@@ -402,6 +402,123 @@ describe.each(storages)('sessions and guessing limits on %s', (_name, openStorag
       expect(await core.getUserByUsername('owner')).not.toBeNull()
     })
 
+    it('should sign in with the email as well as the username', async () => {
+      for (const login of ['marie', ' marie ', 'marie@example.com', ' marie@example.com', 'Marie@Example.com']) {
+        const response = await send('/auth/login', { username: login, password: PASSWORD })
+        expect([login, response.status]).toEqual([login, 200])
+        expect(data<{ user: { username: string } }>(response).user.username).toBe('marie')
+      }
+      await core.createUser({
+        username: 'paul', email: 'Paul.K@Example.com', password: NEW_PASSWORD, firstName: 'Paul', lastName: 'K', role: 'viewer',
+      })
+      for (const login of ['Paul.K@Example.com', 'paul.k@example.com', 'PAUL.K@EXAMPLE.COM']) {
+        expect([login, (await send('/auth/login', { username: login, password: NEW_PASSWORD })).status]).toEqual([login, 200])
+      }
+      await expect(core.createUser({
+        username: 'paul2', email: 'paul.k@example.com', password: NEW_PASSWORD, firstName: 'Paul', lastName: 'K', role: 'viewer',
+      })).rejects.toThrow()
+      // One person's email never opens another's account
+      expect((await send('/auth/login', { username: 'marie@example.com', password: NEW_PASSWORD })).status).toBe(401)
+    }, 30_000)
+
+    it('should answer the same for an email nobody has, a wrong password and a closed account', async () => {
+      const verify = vi.spyOn(WebCryptoAdapter.prototype, 'verifyPassword')
+      const hash = vi.spyOn(WebCryptoAdapter.prototype, 'hashPassword')
+      const answer = async (login: string): Promise<unknown> => {
+        verify.mockClear()
+        hash.mockClear()
+        const { status, body } = await fail('198.51.100.9', login)
+        return { status, body, passwordsChecked: verify.mock.calls.length + hash.mock.calls.length }
+      }
+      const wrongPassword = await answer('marie@example.com')
+      expect(wrongPassword).toMatchObject({ status: 401, passwordsChecked: 1 })
+      expect(await answer('nobody@example.com')).toEqual(wrongPassword)
+      expect(await answer('nobody')).toEqual(wrongPassword)
+      await core.updateUser(userId, { isActive: false })
+      expect(await answer('marie@example.com')).toEqual(wrongPassword)
+      verify.mockRestore()
+      hash.mockRestore()
+    })
+
+    it('should tell apart accounts whose emails differ only by capitals', async () => {
+      vi.setSystemTime(Date.now() + 1000)
+      const twin = await core.createUser({
+        username: 'twin', email: 'twin@example.com', password: NEW_PASSWORD, firstName: 'T', lastName: 'W', role: 'viewer',
+      })
+      await storage.adapter.saveUser(twin.id, { email: 'MARIE@example.com' })
+      const status = async (username: string, password: string): Promise<number> =>
+        (await send('/auth/login', { username, password })).status
+      expect(await status('marie@example.com', PASSWORD)).toBe(200)
+      expect(await status('MARIE@example.com', NEW_PASSWORD)).toBe(200)
+      expect(await status('marie@example.com', NEW_PASSWORD)).toBe(401)
+      // Any other spelling is the oldest account's, and nobody new can have it
+      expect(await status('Marie@example.com', PASSWORD)).toBe(200)
+      expect(await status('Marie@example.com', NEW_PASSWORD)).toBe(401)
+      await expect(core.createUser({
+        username: 'third', email: 'Marie@example.com', password: NEW_PASSWORD, firstName: 'T', lastName: 'D', role: 'viewer',
+      })).rejects.toThrow()
+    }, 30_000)
+
+    it('should refuse to change an email to another account\'s, whatever the capitals', async () => {
+      const other = await core.createUser({
+        username: 'other', email: 'other@example.com', password: NEW_PASSWORD, firstName: 'O', lastName: 'R', role: 'viewer',
+      })
+      for (const email of ['marie@example.com', 'Marie@example.com']) {
+        await expect(core.updateUser(other.id, { email })).rejects.toThrow('already used')
+      }
+      expect((await core.updateUser(other.id, { email: 'Other@Example.com' })).email).toBe('Other@Example.com')
+      expect((await core.updateUser(other.id, { email: 'Other@Example.com', firstName: 'New' })).firstName).toBe('New')
+      expect((await core.getUserByEmail('MARIE@EXAMPLE.COM'))?.id).toBe(userId)
+    })
+
+    it('should send a reset link however the email is written, to the address on file', async () => {
+      const engine = newCore(undefined, true)
+      const asked: Array<{ userId: string; email: string }> = []
+      vi.spyOn(engine.getEventBus(), 'emitEvent').mockImplementation(async (event) => {
+        const { user } = event.data as { user?: { id: string; email: string } }
+        if (user) asked.push({ userId: user.id, email: user.email })
+        return 'event'
+      })
+      expect((await send('/auth/request-reset', { email: ' Marie@Example.com' }, { to: newRoutes(engine) })).status).toBe(200)
+      expect(asked).toEqual([{ userId, email: 'marie@example.com' }])
+    })
+
+    it('should compare accented letters the same way on every storage', async () => {
+      await core.createUser({
+        username: 'elodie', email: 'Élodie@Example.com', password: NEW_PASSWORD, firstName: 'E', lastName: 'L', role: 'viewer',
+      })
+      expect((await core.getUserByEmail('Élodie@example.COM'))?.username).toBe('elodie')
+      expect(await core.getUserByEmail('élodie@example.com')).toBeNull()
+    }, 30_000)
+
+    it('should answer a password that is not text the same for everybody', async () => {
+      for (const username of ['marie', 'marie@example.com', 'nobody@example.com', 'nobody']) {
+        for (const password of [12345678, true, ['x'], { bad: true }]) {
+          expect((await send('/auth/login', { username, password })).status).toBe(400)
+        }
+      }
+    })
+
+    it('should count the username and the email of an account apart', async () => {
+      for (let i = 0; i < 10; i++) expect((await fail('198.51.100.11')).status).toBe(401)
+      expect((await fail('198.51.100.11')).status).toBe(429)
+      expect((await fail('198.51.100.11', 'marie@example.com')).status).toBe(401)
+    }, 30_000)
+
+    it('should refuse what is neither a username nor an email', async () => {
+      for (const login of ['not an email@', 'a@b', 'two words', '', 7, { includes: 1 }, 'ma\u0000rie@example.com']) {
+        const { status } = await send('/auth/login', { username: login, password: PASSWORD })
+        expect([login, status]).toEqual([login, 400])
+      }
+    })
+
+    it('should limit guesses made with the email, however it is written', async () => {
+      const written = ['marie@example.com', 'MARIE@example.com', ' marie@Example.com ']
+      for (let i = 0; i < 10; i++) expect((await fail('198.51.100.10', written[i % 3])).status).toBe(401)
+      expect((await fail('198.51.100.10', 'marie@example.com')).status).toBe(429)
+      expect((await send('/auth/login', { username: 'marie@example.com', password: PASSWORD }, { ip: '203.0.113.9' })).status).toBe(200)
+    }, 30_000)
+
     it('should not count sign-ins that succeed', async () => {
       for (let i = 0; i < 15; i++) await signIn()
     }, 30_000)

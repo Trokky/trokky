@@ -272,6 +272,12 @@ export class SecurityValidator {
     }
   }
 
+  /** What a person signs in with: their username or their email address */
+  public static validateLogin(login: string): void {
+    if (typeof login === 'string' && login.includes('@')) this.validateEmail(login.trim())
+    else this.validateUsername(typeof login === 'string' ? login.trim() : login)
+  }
+
   public static validateEmail(email: string): void {
     if (typeof email !== 'string') {
       throw new InvalidInputError('Email must be a string', 'email')
@@ -289,6 +295,10 @@ export class SecurityValidator {
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
     if (!emailRegex.test(email)) {
       throw new InvalidInputError('Invalid email format', 'email')
+    }
+
+    if (/\p{Cc}/u.test(email)) {
+      throw new InvalidInputError('Email contains invalid characters', 'email')
     }
 
     // Check for dangerous characters

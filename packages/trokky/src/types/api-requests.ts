@@ -192,7 +192,7 @@ export interface GetUserByEmailRequest {
  * Login request
  */
 export interface LoginRequest {
-  /** Username */
+  /** Username or email address */
   username: string
   /** Password */
   password: string

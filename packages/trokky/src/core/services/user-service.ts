@@ -190,6 +190,12 @@ export class UserService {
     return await this.deps.dataStorage.getUserByEmail(email)
   }
 
+  /** The account a person signs in to, by username or email. A username never contains an @. */
+  public async getUserByLogin(login: string): Promise<User | null> {
+    const name = login.trim()
+    return name.includes('@') ? this.getUserByEmail(name) : this.getUserByUsername(name)
+  }
+
   public async updateUser(id: string, userData: UpdateUserData): Promise<User> {
     if (this.deps.rateLimiter) {
       await this.deps.rateLimiter.checkRateLimit('updateUser')
@@ -206,6 +212,11 @@ export class UserService {
     const existingUser = await this.getUser(id)
     if (!existingUser) {
       throw new DocumentNotFoundError('users', id)
+    }
+
+    if (userData.email && userData.email !== existingUser.email) {
+      const holder = await this.getUserByEmail(userData.email)
+      if (holder && holder.id !== id) throw new InvalidInputError('This email address is already used', 'email')
     }
 
     // A new password is stored only as its hash. Copying it as-is left the old passwordHash in

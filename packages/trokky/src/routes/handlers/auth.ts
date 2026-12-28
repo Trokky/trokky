@@ -172,7 +172,12 @@ export class AuthRoutes extends BaseRoutes {
         throw new InvalidInputError('Username and password are required', 'body')
       }
 
-      SecurityValidator.validateUsername(body.username)
+      // The password reaches the crypto adapter, and one that is not text would be answered
+      // differently for an account that exists
+      if (typeof body.password !== 'string') {
+        throw new InvalidInputError('Password must be a string', 'password')
+      }
+      SecurityValidator.validateLogin(body.username)
 
       // Validate CAPTCHA if required
       const { validateCaptcha, getClientIp } = await import('../auth/captcha.js')

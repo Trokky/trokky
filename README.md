@@ -46,7 +46,8 @@ const trokky = await TrokkyExpress.create({
   },
   security: {
     adminUser: {
-      username: process.env.TROKKY_ADMIN_EMAIL,
+      username: 'admin',
+      email: process.env.TROKKY_ADMIN_EMAIL,
       password: process.env.TROKKY_ADMIN_PASSWORD
     }
   },
@@ -142,7 +143,8 @@ export default {
   },
   security: {
     adminUser: {
-      username: process.env.TROKKY_ADMIN_EMAIL,
+      username: 'admin',
+      email: process.env.TROKKY_ADMIN_EMAIL,
       password: process.env.TROKKY_ADMIN_PASSWORD
     }
   }

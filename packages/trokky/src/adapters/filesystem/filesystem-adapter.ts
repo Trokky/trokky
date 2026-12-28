@@ -22,6 +22,7 @@ import {
   AuditActorType
 } from '../../core/index.js'
 import { FilesystemAdapterConfig, FileMetadata, DocumentFile } from './types.js'
+import { findByEmail } from '../../core/utils/find-by-email.js'
 
 /**
  * @deprecated FilesystemAdapter is deprecated. Use the split storage architecture instead:
@@ -769,7 +770,7 @@ export class FilesystemAdapter implements StorageAdapter {
   public async getUserByEmail(email: string): Promise<User | null> {
     try {
       const users = await this.listUsers()
-      return users.find(user => user.email === email) || null
+      return findByEmail(users, email, (user) => user.createdAt)
     } catch (error) {
       throw new Error(`Failed to get user by email ${email}: ${error}`)
     }
