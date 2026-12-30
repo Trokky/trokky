@@ -1,5 +1,5 @@
 import { SchemaRegistry } from '../schema/registry.js'
-import type { ContentSchema } from '../types/index.js'
+import type { ContentSchema, FieldDefinition } from '../types/index.js'
 import { SecurityValidator } from '../security/validation.js'
 import { RateLimiter } from '../security/rate-limiter.js'
 import { IdGenerator } from '../utils/id-generator.js'
@@ -14,6 +14,7 @@ import {
 import {
   SchemaNotFoundError,
   DocumentNotFoundError,
+  InvalidInputError,
   ValidationError
 } from '../errors/index.js'
 import {
@@ -62,7 +63,12 @@ export interface SaveDocumentOptions {
    * editor to fill in (an auto-created singleton), never for what an API client sends.
    */
   allowMissingRequired?: boolean
+  /** The history entry this content comes from: the save is recorded as a restore of it */
+  restoredFrom?: string
 }
+
+/** The state of a document after the change a history entry records, or just before it */
+export type HistoryVersion = 'after' | 'before'
 
 export interface DocumentServiceDependencies {
   logger: TrokkyLogger
@@ -94,7 +100,8 @@ export class DocumentService {
       after?: Record<string, unknown>
       fields?: string[]
     },
-    revision?: number
+    revision?: number,
+    metadata?: Record<string, unknown>
   ): Promise<void> {
     // Only create audit logs if the adapter supports it and we have audit context
     if (!this.deps.dataStorage.createAuditLog || !auditContext) {
@@ -118,8 +125,8 @@ export class DocumentService {
         // An application acting for the user: the history says "by <user> via <application>",
         // so a person can tell an agent's change from their own
         metadata: auditContext.clientId
-          ? { via: { clientId: auditContext.clientId, clientName: auditContext.clientName ?? auditContext.clientId } }
-          : undefined
+          ? { ...metadata, via: { clientId: auditContext.clientId, clientName: auditContext.clientName ?? auditContext.clientId } }
+          : metadata
       })
 
       this.deps.auditLog.info('Audit log created', {
@@ -209,14 +216,15 @@ export class DocumentService {
       await this.createAuditLog(
         id,
         collection,
-        'UPDATE',
+        options.restoredFrom ? 'RESTORE' : 'UPDATE',
         auditContext,
         {
           before: existingDocument as unknown as Record<string, unknown>,
           after: savedDocument as unknown as Record<string, unknown>,
           fields: changes
         },
-        savedDocument._revision
+        savedDocument._revision,
+        options.restoredFrom ? { restoredFrom: options.restoredFrom } : undefined
       )
     } else {
       // Document was created
@@ -380,6 +388,82 @@ export class DocumentService {
     }
 
     return await this.deps.dataStorage.getDocumentAuditLogs(documentId, options)
+  }
+
+  /**
+   * The content to save to bring a document back to a version in its history.
+   *
+   * Only the fields the schema has today are taken from that version, so content a newer
+   * schema dropped does not come back, and values stored outside the schema stay as they are.
+   * The status and its date stay too: restoring text must not publish a draft, take a page
+   * offline or move it in a list sorted by date.
+   */
+  public async getVersionToRestore(
+    collection: string,
+    id: string,
+    auditId: string,
+    version: HistoryVersion = 'after'
+  ): Promise<Record<string, unknown>> {
+    const current = await this.getDocument(collection, id)
+    if (!current) {
+      throw new DocumentNotFoundError(collection, id)
+    }
+
+    if (!this.deps.dataStorage.getDocumentAuditLogs) {
+      throw new InvalidInputError('The storage of this site keeps no document history', 'auditId')
+    }
+    const entry = await this.findAuditLog(collection, id, auditId)
+    const snapshot = entry?.changes?.[version]
+    if (!snapshot) {
+      throw new InvalidInputError('This version is not in the history of this document', 'auditId')
+    }
+
+    const schema = this.deps.schemas.getSchema(collection)
+    const { id: _, ...content } = stripSystemFields(current as Record<string, unknown>, schema)
+    const { publishedAt: __, ...fields } = (schema?.fields ?? {}) as Record<string, FieldDefinition>
+    return this.takeFields(content, snapshot, fields)
+  }
+
+  /** `current` with the given fields as they are in `snapshot`, down into nested objects */
+  private takeFields(
+    current: Record<string, unknown>,
+    snapshot: Record<string, unknown>,
+    fields: FieldDefinition['fields']
+  ): Record<string, unknown> {
+    const isObject = (value: unknown): value is Record<string, unknown> =>
+      typeof value === 'object' && value !== null && !Array.isArray(value)
+    // Nested fields may be in array form ([{ name, type }])
+    const definitions: Array<[string, FieldDefinition]> = Array.isArray(fields)
+      ? (fields as Array<FieldDefinition & { name: string }>).map(field => [field.name, field])
+      : Object.entries((fields ?? {}) as Record<string, FieldDefinition>)
+
+    const result = { ...current }
+    for (const [name, field] of definitions) {
+      const value = snapshot[name]
+      if (value === undefined || value === null) {
+        // Made required since then: what it holds now is the only value there is
+        if (field.required) continue
+        if (value === undefined) delete result[name]
+        else result[name] = value
+      } else if (field.type === 'object' && field.fields && isObject(value)) {
+        const now = current[name]
+        result[name] = this.takeFields(isObject(now) ? now : {}, value, field.fields)
+      } else {
+        result[name] = value
+      }
+    }
+    return result
+  }
+
+  /** Storage finds history by document, and an id can be used in more than one collection */
+  private async findAuditLog(collection: string, documentId: string, auditId: string): Promise<AuditLog | null> {
+    const limit = 100
+    for (let offset = 0; ; offset += limit) {
+      const page = await this.getDocumentAuditLogs(documentId, { limit, offset })
+      const entry = page.find(log => log.id === auditId)
+      if (entry) return entry.collection === collection ? entry : null
+      if (page.length < limit) return null
+    }
   }
 
   /**

@@ -12,7 +12,9 @@ import {
   CreateUserData,
   UpdateUserData,
   UserListOptions,
-  Permission
+  UserRole,
+  Permission,
+  ROLE_PERMISSIONS
 } from '../types/index.js'
 
 export interface UserServiceDependencies {
@@ -227,6 +229,11 @@ export class UserService {
       ...fields,
       updatedAt: new Date().toISOString()
     }
+    // A new role brings its own rights. Left alone, someone moved from editor to viewer kept
+    // an editor's.
+    if (userData.role && userData.role !== existingUser.role && !userData.permissions) {
+      updatedUserData.permissions = this.getDefaultPermissions(userData.role)
+    }
     if (password !== undefined && password !== null && password !== '') {
       SecurityValidator.validatePassword(password)
       updatedUserData.passwordHash = await this.deps.hashPassword(password)
@@ -295,16 +302,7 @@ export class UserService {
   }
 
   public getDefaultPermissions(role: string): Permission[] {
-    switch (role) {
-      case 'admin':
-        return ['content:read', 'content:write', 'content:delete', 'users:read', 'users:write', 'settings:read', 'settings:write', 'media:upload', 'media:delete', 'studio:access']
-      case 'editor':
-        return ['content:read', 'content:write', 'media:upload', 'studio:access']
-      case 'viewer':
-        return ['content:read', 'studio:access']
-      default:
-        return ['content:read', 'studio:access']
-    }
+    return [...(ROLE_PERMISSIONS[Object.hasOwn(ROLE_PERMISSIONS, role) ? role as UserRole : 'viewer'])]
   }
 
 
@@ -399,13 +397,7 @@ export class UserService {
       firstName: input.firstName,
       lastName: input.lastName,
       role: 'admin',
-      permissions: [
-        'content:read', 'content:write', 'content:delete',
-        'users:read', 'users:write',
-        'settings:read', 'settings:write',
-        'media:upload', 'media:delete',
-        'studio:access'
-      ],
+      permissions: this.getDefaultPermissions('admin'),
       isActive: true,
       preferences: {},
       createdAt: now,
@@ -464,7 +456,6 @@ export class UserService {
       firstName: 'Admin',
       lastName: 'User',
       role: 'admin',
-      permissions: ['content:read', 'content:write', 'content:delete', 'users:read', 'users:write', 'settings:read', 'settings:write', 'media:upload', 'media:delete', 'studio:access'],
       isActive: true,
       preferences: {
         theme: 'dark',

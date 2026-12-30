@@ -40,6 +40,8 @@ export interface DocumentEditorContextType {
   onStateChange: (newState: DocumentState) => void;
   onModeChange: (mode: 'form' | 'preview') => void;
   onSave: () => Promise<void>;
+  /** Read the document again from the server, dropping unsaved changes. */
+  onReload: () => Promise<void>;
   onCancel: () => void;
   onValidationChange: (hasErrors: boolean) => void;
 }

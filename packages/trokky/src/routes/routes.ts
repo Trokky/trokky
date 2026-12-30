@@ -79,6 +79,7 @@ export class TrokkyRoutes extends BaseRoutes {
     this.addHandlerRoute('GET', `${basePath}/collections/:collection/:id`)
     this.addHandlerRoute('PUT', `${basePath}/collections/:collection/:id`)
     this.addHandlerRoute('DELETE', `${basePath}/collections/:collection/:id`)
+    this.addHandlerRoute('POST', `${basePath}/collections/:collection/:id/restore`)
 
     // Search routes
     this.addHandlerRoute('GET', `${basePath}/search`)

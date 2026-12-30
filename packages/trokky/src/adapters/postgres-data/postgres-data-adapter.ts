@@ -24,7 +24,6 @@ import {
   AuditActorType,
   AuditLog,
   AuditOperation,
-  AUDIT_OPERATIONS,
   DataTransaction
 } from '../../core/index.js'
 import type {
@@ -377,23 +376,8 @@ export class PostgresDataAdapter implements DataStorageAdapter {
 
       const row: DocumentRow = result.rows[0]
 
-      // Create audit log if context provided
-      if (auditContext) {
-        await this.createAuditLog({
-          documentId: id,
-          collection,
-          operation: AUDIT_OPERATIONS.UPDATE,
-          actorType: auditContext.userType,
-          actorId: auditContext.userId,
-          actorUsername: auditContext.username,
-          changes: { after: data },
-          timestamp: now,
-          revision: row.revision ?? 1,
-          ipAddress: auditContext.ipAddress,
-          userAgent: auditContext.userAgent
-        })
-      }
-
+      // History is written by the document service, for every adapter: writing it here too
+      // listed each save twice
       return this.mapRowToDocument(row)
     } catch (error) {
       this.logger.error('Failed to save document', { collection, id, error })
@@ -585,6 +569,24 @@ export class PostgresDataAdapter implements DataStorageAdapter {
   // AUDIT LOG OPERATIONS
   // ==========================================================================
 
+  private mapRowToAuditLog(row: AuditLogRow): AuditLog {
+    const { actorUsername, revision, ...metadata } = (row.metadata ?? {}) as Record<string, unknown>
+    return {
+      id: row.id,
+      documentId: row.resource_id,
+      collection: row.resource_type,
+      operation: row.operation as AuditOperation,
+      actorType: row.actor_type as AuditActorType,
+      actorId: row.actor_id,
+      actorUsername: actorUsername as string | undefined,
+      changes: row.changes,
+      timestamp: row.timestamp,
+      // Entries written before it was recorded have it in the saved content
+      revision: Number(revision ?? row.changes?.after?._revision ?? 1),
+      metadata
+    }
+  }
+
   async createAuditLog(auditLog: Omit<AuditLog, 'id'>): Promise<AuditLog> {
     const id = `audit_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`
 
@@ -601,26 +603,16 @@ export class PostgresDataAdapter implements DataStorageAdapter {
       auditLog.actorType,
       auditLog.actorId,
       auditLog.changes,
-      auditLog.metadata || {},
+      // The table has no column for these two, and a site may run without migrations
+      { ...auditLog.metadata, actorUsername: auditLog.actorUsername, revision: auditLog.revision },
       auditLog.timestamp
     ])
 
-    const row: AuditLogRow = result.rows[0]
     return {
-      id: row.id,
-      documentId: row.resource_id,
-      collection: row.resource_type,
-      operation: row.operation as AuditOperation,
-      actorType: row.actor_type as AuditActorType,
-      actorId: row.actor_id,
-      actorUsername: auditLog.actorUsername,
-      changes: row.changes,
-      timestamp: row.timestamp,
-      revision: auditLog.revision,
+      ...this.mapRowToAuditLog(result.rows[0]),
       ipAddress: auditLog.ipAddress,
       userAgent: auditLog.userAgent,
-      sessionId: auditLog.sessionId,
-      metadata: row.metadata
+      sessionId: auditLog.sessionId
     }
   }
 
@@ -638,17 +630,7 @@ export class PostgresDataAdapter implements DataStorageAdapter {
       LIMIT $2 OFFSET $3
     `, [documentId, limit, offset])
 
-    return result.rows.map((row: AuditLogRow) => ({
-      id: row.id,
-      documentId: row.resource_id,
-      collection: row.resource_type,
-      operation: row.operation as AuditOperation,
-      actorType: row.actor_type as AuditActorType,
-      actorId: row.actor_id,
-      changes: row.changes,
-      timestamp: row.timestamp,
-      metadata: row.metadata
-    }))
+    return result.rows.map((row: AuditLogRow) => this.mapRowToAuditLog(row))
   }
 
   /**
@@ -665,17 +647,7 @@ export class PostgresDataAdapter implements DataStorageAdapter {
       LIMIT $2 OFFSET $3
     `, [collection, limit, offset])
 
-    return result.rows.map((row: AuditLogRow) => ({
-      id: row.id,
-      documentId: row.resource_id,
-      collection: row.resource_type,
-      operation: row.operation as AuditOperation,
-      actorType: row.actor_type as AuditActorType,
-      actorId: row.actor_id,
-      changes: row.changes,
-      timestamp: row.timestamp,
-      metadata: row.metadata
-    }))
+    return result.rows.map((row: AuditLogRow) => this.mapRowToAuditLog(row))
   }
 
   /**
@@ -692,17 +664,7 @@ export class PostgresDataAdapter implements DataStorageAdapter {
       LIMIT $2 OFFSET $3
     `, [actorId, limit, offset])
 
-    return result.rows.map((row: AuditLogRow) => ({
-      id: row.id,
-      documentId: row.resource_id,
-      collection: row.resource_type,
-      operation: row.operation as AuditOperation,
-      actorType: row.actor_type as AuditActorType,
-      actorId: row.actor_id,
-      changes: row.changes,
-      timestamp: row.timestamp,
-      metadata: row.metadata
-    }))
+    return result.rows.map((row: AuditLogRow) => this.mapRowToAuditLog(row))
   }
 
   // ==========================================================================

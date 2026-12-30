@@ -16,9 +16,11 @@ interface ChangesDiffProps {
   before?: Record<string, unknown>;
   after?: Record<string, unknown>;
   operation: string;
+  /** The two sides hold content and nothing else: a field starting with `_` is content too */
+  contentOnly?: boolean;
 }
 
-export function ChangesDiff({ before, after, operation }: ChangesDiffProps) {
+export function ChangesDiff({ before, after, operation, contentOnly = false }: ChangesDiffProps) {
   const { t } = useT('studio');
   const [showSystemFields, setShowSystemFields] = useState(false);
 
@@ -35,7 +37,7 @@ export function ChangesDiff({ before, after, operation }: ChangesDiffProps) {
     if (operation === 'create' && after) {
       Object.entries(after).forEach(([field, value]) => {
         // Skip system fields unless explicitly shown
-        if (!showSystemFields && field.startsWith('_')) {
+        if (!contentOnly && !showSystemFields && field.startsWith('_')) {
           return;
         }
 
@@ -53,7 +55,7 @@ export function ChangesDiff({ before, after, operation }: ChangesDiffProps) {
     if (operation === 'delete' && before) {
       Object.entries(before).forEach(([field, value]) => {
         // Skip system fields unless explicitly shown
-        if (!showSystemFields && field.startsWith('_')) {
+        if (!contentOnly && !showSystemFields && field.startsWith('_')) {
           return;
         }
 
@@ -73,7 +75,7 @@ export function ChangesDiff({ before, after, operation }: ChangesDiffProps) {
       
       allFields.forEach(field => {
         // Skip system fields unless explicitly shown
-        if (!showSystemFields && field.startsWith('_')) {
+        if (!contentOnly && !showSystemFields && field.startsWith('_')) {
           return;
         }
 
@@ -122,25 +124,28 @@ export function ChangesDiff({ before, after, operation }: ChangesDiffProps) {
     return false;
   };
 
-  // Format value for display
-  const formatValue = (value: unknown): string => {
-    if (value === null) return 'null';
-    if (value === undefined) return 'undefined';
-    if (typeof value === 'string') {
-      // Truncate long strings
-      return value.length > 100 ? `${value.substring(0, 100)}...` : value;
+  const toText = (value: unknown): string => {
+    if (typeof value !== 'object' || value === null) return String(value);
+    try {
+      return JSON.stringify(value, null, 2);
+    } catch {
+      return '[Object]';
     }
-    if (typeof value === 'boolean') return value.toString();
-    if (typeof value === 'number') return value.toString();
-    if (typeof value === 'object') {
-      try {
-        const json = JSON.stringify(value, null, 2);
-        return json.length > 200 ? `${json.substring(0, 200)}...` : json;
-      } catch {
-        return '[Object]';
-      }
-    }
-    return String(value);
+  };
+
+  // Long values are cut, from where the two begin to differ: a change further down would
+  // otherwise show as twice the same words
+  const excerpts = (before: unknown, after: unknown): string[] => {
+    const texts = [toText(before), toText(after)];
+    let start = 0;
+    while (start < texts[0].length && texts[0][start] === texts[1][start]) start++;
+    start = Math.max(0, start - 30);
+    return [before, after].map((value, side) => {
+      const text = texts[side];
+      const max = typeof value === 'object' ? 200 : 100;
+      if (text.length <= max) return text;
+      return `${start > 0 ? '...' : ''}${text.slice(start, start + max)}${text.length > start + max ? '...' : ''}`;
+    });
   };
 
   // Get styling for change type
@@ -187,7 +192,7 @@ export function ChangesDiff({ before, after, operation }: ChangesDiffProps) {
         <span className="text-xs font-medium text-gray-700 dark:text-gray-300">
           {t('changesDiff.changesCount', { count: changes.length })}
         </span>
-        <button
+        {!contentOnly && <button
           onClick={() => setShowSystemFields(!showSystemFields)}
           className="flex items-center space-x-1 text-xs text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200"
         >
@@ -197,7 +202,7 @@ export function ChangesDiff({ before, after, operation }: ChangesDiffProps) {
             <EyeIcon className="h-3 w-3" />
           )}
           <span>{showSystemFields ? t('changesDiff.hideSystemFields') : t('changesDiff.showSystemFields')}</span>
-        </button>
+        </button>}
       </div>
 
       {/* Changes list */}
@@ -205,6 +210,7 @@ export function ChangesDiff({ before, after, operation }: ChangesDiffProps) {
         {changes.map((change, index) => {
           const styles = getChangeStyles(change.changeType);
           const Icon = styles.icon;
+          const [beforeText, afterText] = excerpts(change.beforeValue, change.afterValue);
 
           return (
             <div
@@ -225,7 +231,7 @@ export function ChangesDiff({ before, after, operation }: ChangesDiffProps) {
                         - {t('changesDiff.before')}
                       </div>
                       <div className="text-xs text-gray-600 dark:text-gray-400 bg-red-100 dark:bg-red-900/30 rounded px-2 py-1 mt-1 font-mono">
-                        {formatValue(change.beforeValue)}
+                        {beforeText}
                       </div>
                     </div>
                   )}
@@ -237,7 +243,7 @@ export function ChangesDiff({ before, after, operation }: ChangesDiffProps) {
                         + {t('changesDiff.after')}
                       </div>
                       <div className="text-xs text-gray-600 dark:text-gray-400 bg-green-100 dark:bg-green-900/30 rounded px-2 py-1 mt-1 font-mono">
-                        {formatValue(change.afterValue)}
+                        {afterText}
                       </div>
                     </div>
                   )}
