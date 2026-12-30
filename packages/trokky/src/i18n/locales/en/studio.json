@@ -1199,7 +1199,13 @@
     "loadError": "Failed to load document history",
     "notAvailable": "Document history is not available",
     "noHistory": "No history yet",
-    "moreChanges": "+{{count}} more changes"
+    "moreChanges": "Show more changes",
+    "restored": "Version restored",
+    "restoreError": "This version could not be restored",
+    "restoreTitle": "Restore this version?",
+    "restoreDescription": "The document takes the content below and is saved at once. Its status does not change, and the current version stays in the history.",
+    "restoreUnsaved": "You have changes that are not saved. They will be lost.",
+    "restoreConfirm": "Restore"
   },
   "changesDiff": {
     "noVisibleChanges": "No visible changes",
@@ -1226,7 +1232,9 @@
     "showDetails": "Show details",
     "revision": "Revision:",
     "ipAddress": "IP Address:",
-    "userAgent": "User Agent:"
+    "userAgent": "User Agent:",
+    "restoreVersion": "Restore this version",
+    "restoreBefore": "Restore the version before this change"
   },
   "common": {
     "title": "Title",

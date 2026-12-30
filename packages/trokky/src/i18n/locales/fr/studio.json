@@ -803,7 +803,13 @@
     "loadError": "Échec du chargement de l'historique",
     "notAvailable": "L'historique du document n'est pas disponible",
     "noHistory": "Aucun historique",
-    "moreChanges": "+{{count}} autres modifications"
+    "moreChanges": "Afficher plus de modifications",
+    "restored": "Version restaurée",
+    "restoreError": "Cette version n'a pas pu être restaurée",
+    "restoreTitle": "Restaurer cette version ?",
+    "restoreDescription": "Le document reprend le contenu ci-dessous et est enregistré aussitôt. Son statut ne change pas, et la version actuelle reste dans l'historique.",
+    "restoreUnsaved": "Vous avez des modifications non enregistrées. Elles seront perdues.",
+    "restoreConfirm": "Restaurer"
   },
   "changesDiff": {
     "noVisibleChanges": "Aucune modification visible",
@@ -830,7 +836,9 @@
     "showDetails": "Afficher les détails",
     "revision": "Révision :",
     "ipAddress": "Adresse IP :",
-    "userAgent": "Agent utilisateur :"
+    "userAgent": "Agent utilisateur :",
+    "restoreVersion": "Restaurer cette version",
+    "restoreBefore": "Restaurer la version d'avant cette modification"
   },
   "appTokens": {
     "title": "Jetons API",

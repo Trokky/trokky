@@ -15,6 +15,7 @@ import {
 } from '@heroicons/react/24/outline';
 import { formatDistanceToNow } from 'date-fns';
 import { ChangesDiff } from './ChangesDiff';
+import { Button } from '@/components/ui/Button';
 import { createStudioLogger } from '@/utils/logger';
 import { useT } from '@trokky/trokky/i18n';
 
@@ -46,13 +47,19 @@ interface AuditLogEntryProps {
   isExpanded: boolean;
   onToggleExpansion: () => void;
   isLatest?: boolean;
+  /** Bring the document back to its state after this change, or before it. Absent: not offered. */
+  onRestore?: (version: 'after' | 'before') => void;
+  /** Offer the state before this change too: no other entry holds it. */
+  offerBefore?: boolean;
 }
 
 export function AuditLogEntry({
   auditLog,
   isExpanded,
   onToggleExpansion,
-  isLatest = false
+  isLatest = false,
+  onRestore,
+  offerBefore = false
 }: AuditLogEntryProps) {
   const { t } = useT('studio');
 
@@ -234,12 +241,27 @@ export function AuditLogEntry({
 
       {/* Expanded details */}
       {isExpanded && auditLog.changes && (
-        <div className="border-t border-gray-200 dark:border-gray-600 p-3 bg-gray-50 dark:bg-gray-750">
+        <div className="border-t border-gray-200 dark:border-gray-600 p-3 bg-gray-50 dark:bg-gray-800">
           <ChangesDiff
             before={auditLog.changes.before}
             after={auditLog.changes.after}
             operation={auditLog.operation}
           />
+
+          {onRestore && (
+            <div className="mt-3 flex flex-wrap gap-2">
+              {!isLatest && auditLog.changes.after && (
+                <Button variant="outline" size="sm" onClick={() => onRestore('after')}>
+                  {t('auditEntry.restoreVersion')}
+                </Button>
+              )}
+              {offerBefore && auditLog.changes.before && (
+                <Button variant="outline" size="sm" onClick={() => onRestore('before')}>
+                  {t('auditEntry.restoreBefore')}
+                </Button>
+              )}
+            </div>
+          )}
 
           {/* Technical details */}
           <div className="mt-3 pt-3 border-t border-gray-200 dark:border-gray-600">

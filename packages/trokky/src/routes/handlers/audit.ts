@@ -26,13 +26,13 @@ export class AuditRoutes extends BaseRoutes {
       const currentUser = session ? { id: session.userId } : null
 
       const { documentId } = request.params
-      const limit = request.query.limit ? parseInt(request.query.limit as string) : 50
-      const offset = request.query.offset ? parseInt(request.query.offset as string) : 0
+      const { limit, offset } = this.page(request)
 
       // Validate inputs
       SecurityValidator.validateDocumentId(documentId)
 
-      const auditLogs = this.readable(session, await this.core.getDocumentAuditLogs(documentId, { limit, offset }))
+      const page = await this.core.getDocumentAuditLogs(documentId, { limit, offset })
+      const auditLogs = this.readable(session, page)
 
       this.logger.info('Document audit logs retrieved', {
         documentId,
@@ -45,12 +45,21 @@ export class AuditRoutes extends BaseRoutes {
         pagination: {
           limit,
           offset,
-          count: auditLogs.length
+          count: auditLogs.length,
+          // Told apart from count: a page can hold entries this caller may not read
+          hasMore: page.length === limit
         }
       })
     } catch (error) {
       return this.errorResponse(error)
     }
+  }
+
+  /** The page asked for. Storage adapters each treat zero, negative and unreadable numbers their own way */
+  private page(request: HttpRequest): { limit: number; offset: number } {
+    const limit = parseInt(request.query.limit as string)
+    const offset = parseInt(request.query.offset as string)
+    return { limit: limit > 0 ? limit : 50, offset: offset > 0 ? offset : 0 }
   }
 
   /**
@@ -68,8 +77,7 @@ export class AuditRoutes extends BaseRoutes {
         return this.errorResponse(new Error('Authentication required'), 401)
       }
 
-      const limit = request.query.limit ? parseInt(request.query.limit as string) : 50
-      const offset = request.query.offset ? parseInt(request.query.offset as string) : 0
+      const { limit, offset } = this.page(request)
 
       // Validate inputs
       SecurityValidator.validateCollectionName(collection)
@@ -104,8 +112,7 @@ export class AuditRoutes extends BaseRoutes {
       const currentUser = session ? { id: session.userId, role: session.role } : null
 
       const { actorId } = request.params
-      const limit = request.query.limit ? parseInt(request.query.limit as string) : 50
-      const offset = request.query.offset ? parseInt(request.query.offset as string) : 0
+      const { limit, offset } = this.page(request)
 
       // SECURITY: Users can only view their own audit logs unless they're admin
       if (currentUser && actorId !== currentUser.id && currentUser.role !== 'admin') {

@@ -20,6 +20,7 @@ import { DocumentValidator } from '../../core/validation/validator.js'
 import { IdGenerator } from '../../core/utils/id-generator.js'
 import { createLogger } from '../../core/utils/logger.js'
 import { TrokkyEventBus } from '../../core/events/index.js'
+import { ROLE_PERMISSIONS } from '../../core/types/index.js'
 import type {
   TrokkyConfig,
   UpdateUserData,
@@ -134,7 +135,7 @@ function createHarness(): ServiceHarness {
 
 async function seedUser(
   harness: ServiceHarness,
-  overrides?: Partial<{ username: string; email: string; password: string; role: User['role'] }>
+  overrides?: Partial<{ username: string; email: string; password: string; role: User['role']; permissions: User['permissions'] }>
 ): Promise<User> {
   return harness.userService.createUser({
     username: overrides?.username ?? 'alice',
@@ -142,7 +143,8 @@ async function seedUser(
     password: overrides?.password ?? 'CorrectHorseBattery1!',
     firstName: 'Alice',
     lastName: 'Anderson',
-    role: overrides?.role ?? 'editor'
+    role: overrides?.role ?? 'editor',
+    ...(overrides?.permissions ? { permissions: overrides.permissions } : {})
   })
 }
 
@@ -640,32 +642,38 @@ describe('UserService', () => {
     })
   })
 
-  describe('getDefaultPermissions', () => {
-    it('should grant admins user and settings management permissions', () => {
-      const permissions = harness.userService.getDefaultPermissions('admin')
+  describe('role permissions', () => {
+    const roles = ['admin', 'editor', 'author', 'writer', 'viewer'] as const
 
-      expect(permissions).toContain('content:write')
-      expect(permissions).toContain('users:write')
-      expect(permissions).toContain('settings:write')
+    it.each(roles)('should give a new %s the documented rights', async (role) => {
+      const user = await seedUser(harness, { role })
+      expect(user.permissions).toEqual(ROLE_PERMISSIONS[role])
     })
 
-    it('should grant editors write access without user management', () => {
-      const permissions = harness.userService.getDefaultPermissions('editor')
-
-      expect(permissions).toContain('content:write')
-      expect(permissions).not.toContain('users:write')
+    it('should keep the rights chosen for a new account', async () => {
+      const user = await seedUser(harness, { role: 'editor', permissions: ['posts:read'] })
+      expect(user.permissions).toEqual(['posts:read'])
     })
 
-    it('should grant viewers read-only access', () => {
-      const permissions = harness.userService.getDefaultPermissions('viewer')
-
-      expect(permissions).toEqual(['content:read', 'studio:access'])
+    it('should give a changed role its own rights, unless others are chosen', async () => {
+      const user = await seedUser(harness, { role: 'editor' })
+      expect((await harness.userService.updateUser(user.id, { role: 'viewer' })).permissions).toEqual(ROLE_PERMISSIONS.viewer)
+      const chosen = await harness.userService.updateUser(user.id, { role: 'writer', permissions: ['posts:write'] })
+      expect(chosen.permissions).toEqual(['posts:write'])
     })
 
-    it('should fall back to read-only access for an unknown role', () => {
-      const permissions = harness.userService.getDefaultPermissions('robot')
+    it('should leave chosen rights alone when the role stays', async () => {
+      const user = await seedUser(harness, { role: 'editor', permissions: ['posts:read'] })
+      await harness.userService.updateUser(user.id, { role: 'editor', firstName: 'New' })
+      expect((await harness.userService.getUser(user.id))?.permissions).toEqual(['posts:read'])
+    })
 
-      expect(permissions).toEqual(['content:read', 'studio:access'])
+    it('should fall back to read-only access for an unknown role, and never share its list', () => {
+      for (const role of ['robot', 'constructor', '__proto__']) {
+        expect(harness.userService.getDefaultPermissions(role)).toEqual(ROLE_PERMISSIONS.viewer)
+      }
+      harness.userService.getDefaultPermissions('viewer').push('users:write')
+      expect(ROLE_PERMISSIONS.viewer).not.toContain('users:write')
     })
   })
 })

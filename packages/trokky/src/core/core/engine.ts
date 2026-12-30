@@ -88,7 +88,7 @@ import { OAuthService } from '../services/oauth-service.js'
 import { PasskeyService } from '../services/passkey-service.js'
 import { UserService , type ClaimStatus, type ClaimInput } from '../services/user-service.js'
 import { TokenService } from '../services/token-service.js'
-import { DocumentService, type SaveDocumentOptions } from '../services/document-service.js'
+import { DocumentService, type HistoryVersion, type SaveDocumentOptions } from '../services/document-service.js'
 import { MediaService } from '../services/media-service.js'
 import { CaptchaService } from '../services/captcha-service.js'
 import { OAuth2ServerService, type OAuth2Grant } from '../services/oauth2-server-service.js'
@@ -850,6 +850,19 @@ export class TrokkyCore {
    */
   public async getDocumentAuditLogs(documentId: string, options?: { limit?: number; offset?: number }): Promise<AuditLog[]> {
     return this.documentService.getDocumentAuditLogs(documentId, options)
+  }
+
+  /**
+   * The content that brings a document back to a version in its history. It is not saved:
+   * pass it to `saveDocument`, with `restoredFrom` in the options.
+   */
+  public async getVersionToRestore(
+    collection: string,
+    id: string,
+    auditId: string,
+    version?: HistoryVersion
+  ): Promise<Record<string, unknown>> {
+    return this.documentService.getVersionToRestore(collection, id, auditId, version)
   }
 
   /**

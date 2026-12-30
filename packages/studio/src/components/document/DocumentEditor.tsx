@@ -601,6 +601,7 @@ export function DocumentEditor({
     onStateChange: handleStateChange,
     onModeChange: setCurrentMode,
     onSave: handleSave,
+    onReload: loadEditorData,
     onCancel: handleCancel,
     onValidationChange: handleValidationChange
   }), [

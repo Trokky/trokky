@@ -13,6 +13,10 @@ import {
 import { apiClient } from '@/services/api-client';
 import { createStudioLogger } from '@/utils/logger';
 import { AuditLogEntry } from './AuditLogEntry';
+import { ChangesDiff } from './ChangesDiff';
+import { Button } from '@/components/ui/Button';
+import { Dialog } from '@/components/ui/Dialog.js';
+import { useStudioContext } from '@/contexts/StudioContext';
 import { LoadingSpinner } from '@/components/ui/LoadingSpinner';
 import { useT } from '@trokky/trokky/i18n';
 
@@ -43,12 +47,31 @@ interface DocumentHistoryPanelProps {
   documentId: string;
   collection: string;
   isVisible?: boolean;
+  /** Changes with each save, so that the list follows */
+  revision?: number;
+  canRestore?: boolean;
+  hasUnsavedChanges?: boolean;
+  onRestored?: () => Promise<void>;
 }
+
+interface PendingRestore {
+  auditId: string;
+  version: 'after' | 'before';
+  before: Record<string, unknown>;
+  after: Record<string, unknown>;
+}
+
+const SHOWN_AT_FIRST = 10;
+const PAGE = 50;
 
 export function DocumentHistoryPanel({
   documentId,
   collection,
-  isVisible = true
+  isVisible = true,
+  revision,
+  canRestore = false,
+  hasUnsavedChanges = false,
+  onRestored
 }: DocumentHistoryPanelProps) {
   const { t } = useT('studio');
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
@@ -56,12 +79,19 @@ export function DocumentHistoryPanel({
   const [error, setError] = useState<string | null>(null);
   const [expandedEntries, setExpandedEntries] = useState<Set<string>>(new Set());
 
-  // Load audit logs when component mounts or documentId changes
+  const [shown, setShown] = useState(SHOWN_AT_FIRST);
+  const [hasOlder, setHasOlder] = useState(false);
+  const limit = Math.max(PAGE, shown);
+  const [pending, setPending] = useState<PendingRestore | null>(null);
+  const [restoring, setRestoring] = useState(false);
+  const showToast = useStudioContext()?.utils?.showToast;
+
+  // Load audit logs when component mounts, documentId changes or the document is saved
   useEffect(() => {
     if (documentId && isVisible) {
       loadAuditLogs();
     }
-  }, [documentId, isVisible]);
+  }, [documentId, isVisible, revision, limit]);
 
   // Resolve user ID to username
   const resolveUsername = async (userId: string, cache: Record<string, string>): Promise<string> => {
@@ -92,17 +122,19 @@ export function DocumentHistoryPanel({
 
       const response = await apiClient.get(`/audit-logs/documents/${documentId}`, {
         params: {
-          limit: 50,
+          limit,
           offset: 0
         }
       });
 
       if (response.success && (response.data as any)?.auditLogs) {
-        const logs = (response.data as any).auditLogs;
+        setHasOlder((response.data as any).pagination?.hasMore === true);
+        // Another collection may have a document with the same id
+        const logs = (response.data as any).auditLogs.filter((log: AuditLog) => log.collection === collection);
 
-        // Resolve usernames for all unique actor IDs
+        // Look up the names the history did not record: reading accounts needs a right most editors lack
         const usernameCache: Record<string, string> = {};
-        const uniqueActorIds = [...new Set(logs.map((l: any) => l.actorId).filter(Boolean))];
+        const uniqueActorIds = [...new Set(logs.filter((l: any) => !l.actorUsername).map((l: any) => l.actorId).filter(Boolean))];
 
         for (const actorId of uniqueActorIds) {
           usernameCache[actorId as string] = await resolveUsername(actorId as string, usernameCache);
@@ -111,7 +143,7 @@ export function DocumentHistoryPanel({
         // Enrich logs with resolved usernames
         const enrichedLogs = logs.map((log: any) => ({
           ...log,
-          actorUsername: usernameCache[log.actorId] || log.actorUsername
+          actorUsername: log.actorUsername || usernameCache[log.actorId]
         }));
 
         setAuditLogs(enrichedLogs);
@@ -146,6 +178,29 @@ export function DocumentHistoryPanel({
     setExpandedEntries(newExpanded);
   };
 
+  const restore = async (auditId: string, version: 'after' | 'before', dryRun: boolean) => {
+    setRestoring(true);
+    try {
+      const response = await apiClient.post<Pick<PendingRestore, 'before' | 'after'>>(
+        `/collections/${collection}/${documentId}/restore`,
+        { auditId, version, dryRun }
+      );
+      if (!response.success || !response.data) throw new Error(response.error?.message);
+      if (dryRun) {
+        setPending({ auditId, version, before: response.data.before, after: response.data.after });
+        return;
+      }
+      setPending(null);
+      showToast?.(t('documentHistory.restored'), 'success');
+      await onRestored?.();
+    } catch (err) {
+      logger.error('Failed to restore a version', err);
+      showToast?.((err instanceof Error && err.message) || t('documentHistory.restoreError'), 'error');
+    } finally {
+      setRestoring(false);
+    }
+  };
+
   const handleRefresh = () => {
     loadAuditLogs();
   };
@@ -176,7 +231,7 @@ export function DocumentHistoryPanel({
 
       {/* Content */}
       <div>
-        {loading && (
+        {loading && auditLogs.length === 0 && (
           <div className="flex items-center py-4">
             <LoadingSpinner />
             <span className="ml-2 text-xs text-gray-500 dark:text-gray-400">
@@ -193,7 +248,7 @@ export function DocumentHistoryPanel({
           </div>
         )}
 
-        {!loading && !error && auditLogs.length === 0 && (
+        {!loading && !error && auditLogs.length === 0 && !hasOlder && (
           <div className="text-center py-4">
             <ClockIcon className="h-6 w-6 mx-auto text-gray-300 dark:text-gray-600 mb-1" />
             <div className="text-xs text-gray-500 dark:text-gray-400">
@@ -202,28 +257,57 @@ export function DocumentHistoryPanel({
           </div>
         )}
 
-        {!loading && !error && auditLogs.length > 0 && (
+        {!error && (auditLogs.length > 0 || hasOlder) && (
           <div className="space-y-1.5">
-            {auditLogs.slice(0, 10).map((auditLog, index) => (
+            {auditLogs.slice(0, shown).map((auditLog, index) => (
               <AuditLogEntry
                 key={auditLog.id}
                 auditLog={auditLog}
                 isExpanded={expandedEntries.has(auditLog.id)}
                 onToggleExpansion={() => toggleEntryExpansion(auditLog.id)}
                 isLatest={index === 0}
+                onRestore={canRestore && !restoring ? version => restore(auditLog.id, version, true) : undefined}
+                offerBefore={index === 0 || (!hasOlder && index === auditLogs.length - 1)}
               />
             ))}
 
-            {auditLogs.length > 10 && (
+            {(auditLogs.length > shown || hasOlder) && (
               <div className="text-center pt-1">
-                <div className="text-xs text-gray-500 dark:text-gray-400">
-                  {t('documentHistory.moreChanges', { count: auditLogs.length - 10 })}
-                </div>
+                <button
+                  type="button"
+                  onClick={() => setShown(shown + PAGE)}
+                  className="text-xs text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200"
+                >
+                  {t('documentHistory.moreChanges')}
+                </button>
               </div>
             )}
           </div>
         )}
       </div>
+
+      {pending && (
+        <Dialog
+          open
+          onClose={() => setPending(null)}
+          size="lg"
+          title={t('documentHistory.restoreTitle')}
+          description={t('documentHistory.restoreDescription')}
+        >
+          <Dialog.Body>
+            {hasUnsavedChanges && (
+              <p className="mb-3 text-sm text-red-600 dark:text-red-400">{t('documentHistory.restoreUnsaved')}</p>
+            )}
+            <ChangesDiff before={pending.before} after={pending.after} operation="restore" contentOnly />
+          </Dialog.Body>
+          <Dialog.Footer>
+            <Button variant="outline" onClick={() => setPending(null)}>{t('common.cancel')}</Button>
+            <Button onClick={() => restore(pending.auditId, pending.version, false)} disabled={restoring}>
+              {t('documentHistory.restoreConfirm')}
+            </Button>
+          </Dialog.Footer>
+        </Dialog>
+      )}
     </div>
   );
 }

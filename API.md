@@ -29,6 +29,7 @@ All responses use the standard format:
 | GET | `/collections/:collection/:id` | Get document by ID |
 | PUT | `/collections/:collection/:id` | Update document |
 | DELETE | `/collections/:collection/:id` | Delete document |
+| POST | `/collections/:collection/:id/restore` | Bring a document back to a version in its history |
 
 ## Search
 

@@ -35,6 +35,9 @@ export function DocumentSidebar() {
     document,
     documentState,
     isNewDocument,
+    isReadOnly,
+    hasUnsavedChanges,
+    onReload,
     isMobileSidebarOpen,
     onToggleMobileSidebar
   } = useDocumentEditor();
@@ -605,6 +608,10 @@ export function DocumentSidebar() {
               documentId={document?._id || document?.id || ''}
               collection={schema?.name || ''}
               isVisible={true}
+              revision={document?._revision}
+              canRestore={!isReadOnly}
+              hasUnsavedChanges={hasUnsavedChanges}
+              onRestored={onReload}
             />
           </div>
         )}

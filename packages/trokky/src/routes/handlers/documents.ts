@@ -2,9 +2,9 @@
  * DocumentRoutes - Collection and document route handlers
  */
 
-import { SecurityValidator, InvalidInputError, expandDocumentReferences, parseExpandParam } from '../../core/index.js'
+import { SecurityValidator, InvalidInputError, ValidationError, expandDocumentReferences, parseExpandParam } from '../../core/index.js'
 import type { HttpRequest, HttpResponse, RouteDefinition, CreateDocumentRequest, UpdateDocumentRequest } from '../types.js'
-import type { ContentSchema } from '../../core/types/index.js'
+import type { AuditContext, ContentSchema } from '../../core/types/index.js'
 import { processSlugFields } from '../slug-processor.js'
 import { isSingletonSchema, collectStructureSingletons } from '../../core/schema/singleton.js'
 import { BaseRoutes } from './base.js'
@@ -61,6 +61,7 @@ export class DocumentRoutes extends BaseRoutes {
       ['GET', `${basePath}/collections/:collection/:id`, this.getDocument.bind(this)],
       ['PUT', `${basePath}/collections/:collection/:id`, this.updateDocument.bind(this)],
       ['DELETE', `${basePath}/collections/:collection/:id`, this.deleteDocument.bind(this)],
+      ['POST', `${basePath}/collections/:collection/:id/restore`, this.restoreDocument.bind(this)],
       ['GET', `${basePath}/stats/:collection`, this.getCollectionStats.bind(this)],
       ['GET', `${basePath}/slugs/check-unique`, this.checkSlugUniqueness.bind(this)]
     ])
@@ -264,14 +265,7 @@ export class DocumentRoutes extends BaseRoutes {
       
       // Get current user for audit context
       const currentUser = await this.getCurrentUser(request)
-      const auditContext: any | undefined = currentUser ? {
-        userId: currentUser.id,
-        userType: 'USER',
-        ...this.viaApplication(currentUser),
-        username: currentUser.username,
-        ipAddress: request.headers['x-forwarded-for'] as string || request.headers['x-real-ip'] as string,
-        userAgent: request.headers['user-agent'] as string
-      } : undefined
+      const auditContext = this.auditContext(request, currentUser)
       
       // SECURITY: Validate request body structure before type assertion
       if (!request.body || typeof request.body !== 'object') {
@@ -383,14 +377,7 @@ export class DocumentRoutes extends BaseRoutes {
 
       // Get current user for audit context
       const currentUser = await this.getCurrentUser(request)
-      const auditContext: any | undefined = currentUser ? {
-        userId: currentUser.id,
-        userType: 'USER',
-        ...this.viaApplication(currentUser),
-        username: currentUser.username,
-        ipAddress: request.headers['x-forwarded-for'] as string || request.headers['x-real-ip'] as string,
-        userAgent: request.headers['user-agent'] as string
-      } : undefined
+      const auditContext = this.auditContext(request, currentUser)
 
       // SECURITY: Validate request body structure before type assertion
       if (!request.body || typeof request.body !== 'object') {
@@ -469,6 +456,73 @@ export class DocumentRoutes extends BaseRoutes {
     }
   }
 
+  /** Who is acting, for the history */
+  private auditContext(
+    request: HttpRequest,
+    user: Awaited<ReturnType<DocumentRoutes['getCurrentUser']>>
+  ): AuditContext | undefined {
+    if (!user) return undefined
+    return {
+      userId: user.id,
+      // As stored since the first version, whatever AuditActorType says
+      userType: 'USER' as AuditContext['userType'],
+      ...this.viaApplication(user),
+      username: user.username,
+      ipAddress: request.headers['x-forwarded-for'] as string || request.headers['x-real-ip'] as string,
+      userAgent: request.headers['user-agent'] as string
+    }
+  }
+
+  /**
+   * Bring a document back to a version in its history, as a new save: history is never rewritten.
+   * With `dryRun`, nothing is saved and the answer shows the content before and after.
+   */
+  private async restoreDocument(request: HttpRequest): Promise<HttpResponse> {
+    try {
+      await this.validateAuthentication(request)
+      const { collection, id } = request.params
+      await this.validateSchemaAccess(request, collection, 'write')
+      // The answer holds content from the history, which is as readable as the collection
+      await this.validateSchemaAccess(request, collection, 'read')
+
+      SecurityValidator.validateCollectionName(collection)
+      SecurityValidator.validateDocumentId(id)
+
+      const { auditId, version = 'after', dryRun } = (request.body ?? {}) as { auditId?: unknown; version?: unknown; dryRun?: unknown }
+      if (typeof auditId !== 'string' || auditId === '') {
+        throw new InvalidInputError('auditId is required', 'auditId')
+      }
+      if (version !== 'after' && version !== 'before') {
+        throw new InvalidInputError("version must be 'after' or 'before'", 'version')
+      }
+      // Anything but a boolean is refused: taken as false, "true" would save
+      if (dryRun !== undefined && typeof dryRun !== 'boolean') {
+        throw new InvalidInputError('dryRun must be true or false', 'dryRun')
+      }
+
+      const currentUser = await this.getCurrentUser(request)
+      const auditContext = this.auditContext(request, currentUser)
+
+      const data = await this.core.getVersionToRestore(collection, id, auditId, version)
+      const processedData = await processSlugFields(this.core, collection, data, id)
+      if (dryRun) {
+        // Refused here rather than once the person has confirmed
+        const validation = this.core.validateDocument(collection, processedData)
+        if (!validation.valid) throw new ValidationError('Document validation failed', validation.errors)
+        const { id: _, ...before } = stripSystemFields(
+          (await this.core.getDocument(collection, id)) as unknown as Record<string, unknown>,
+          this.core.getSchema(collection)
+        )
+        return this.successResponse({ before, after: processedData })
+      }
+
+      const document = await this.core.saveDocument(collection, { ...processedData, id }, auditContext, { restoredFrom: auditId })
+      return this.successResponse({ document })
+    } catch (error) {
+      return this.errorResponse(error)
+    }
+  }
+
   private async deleteDocument(request: HttpRequest): Promise<HttpResponse> {
     try {
       // SECURITY: Validate authentication
@@ -516,14 +570,7 @@ export class DocumentRoutes extends BaseRoutes {
       }
 
       // Get audit context from current user
-      const auditContext: any | undefined = currentUser ? {
-        userId: currentUser.id,
-        userType: 'USER',
-        ...this.viaApplication(currentUser),
-        username: currentUser.username,
-        ipAddress: request.headers['x-forwarded-for'] as string || request.headers['x-real-ip'] as string,
-        userAgent: request.headers['user-agent'] as string
-      } : undefined
+      const auditContext = this.auditContext(request, currentUser)
 
       await this.core.deleteDocument(collection, id, auditContext)
       return this.successResponse({ message: 'Document deleted successfully' })
