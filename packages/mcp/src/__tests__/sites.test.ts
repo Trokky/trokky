@@ -157,14 +157,17 @@ describe('the shared lock and file', () => {
 
   it('does not remove a lock another process took over while it was held', async () => {
     let finishRefresh: () => void = () => {}
+    let refreshStarted: () => void = () => {}
+    const started = new Promise<void>(resolve => { refreshStarted = resolve })
     const store = new SiteStore(configPath, () => new Promise(resolve => {
       finishRefresh = () => resolve(new Response(JSON.stringify({ access_token: 'new', expires_in: 3600 })))
+      refreshStarted()
     }))
     await store.add('s', { url: 'https://cms.example.com/api', token: 'old', refreshToken: 'r', authType: 'oauth2', tokenExpiresAt: new Date(Date.now() - 1000).toISOString() }, true)
 
     const renewing = store.token('s')
     // The refresh holds the lock; meanwhile another process takes it over as stale
-    await new Promise(resolve => setTimeout(resolve, 100))
+    await started
     await writeFile(`${configPath}.lock`, 'new-owner')
     finishRefresh()
     await renewing
