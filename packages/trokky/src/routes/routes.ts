@@ -16,6 +16,7 @@ import {
   TokenRoutes,
   WebhookRoutes,
   AuditRoutes,
+  PendingRoutes,
   SearchRoutes,
   ConfigRoutes,
   SystemRoutes
@@ -40,6 +41,7 @@ export class TrokkyRoutes extends BaseRoutes {
       new TokenRoutes(this.config),
       new WebhookRoutes(this.config),
       new AuditRoutes(this.config),
+      new PendingRoutes(this.config),
       new SearchRoutes(this.config),
       new ConfigRoutes(this.config),
       new SystemRoutes(this.config)
@@ -80,6 +82,13 @@ export class TrokkyRoutes extends BaseRoutes {
     this.addHandlerRoute('PUT', `${basePath}/collections/:collection/:id`)
     this.addHandlerRoute('DELETE', `${basePath}/collections/:collection/:id`)
     this.addHandlerRoute('POST', `${basePath}/collections/:collection/:id/restore`)
+
+    // Changes to published documents that wait to be applied
+    this.addHandlerRoute('GET', `${basePath}/pending`)
+    this.addHandlerRoute('GET', `${basePath}/collections/:collection/:id/pending`)
+    this.addHandlerRoute('PUT', `${basePath}/collections/:collection/:id/pending`)
+    this.addHandlerRoute('DELETE', `${basePath}/collections/:collection/:id/pending`)
+    this.addHandlerRoute('POST', `${basePath}/collections/:collection/:id/pending/apply`)
 
     // Search routes
     this.addHandlerRoute('GET', `${basePath}/search`)

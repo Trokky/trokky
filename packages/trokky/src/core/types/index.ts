@@ -235,6 +235,8 @@ export const ContentSchemaSchema: z.ZodSchema<any> = z.object({
   title: z.string().optional(),
   description: z.string().optional(),
   singleton: z.boolean().optional(), // Allow singleton property
+  // Changes to a published document wait until someone applies them
+  pendingChanges: z.boolean().optional(),
   fields: z.record(FieldDefinitionSchema)
 })
 

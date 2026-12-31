@@ -8,6 +8,7 @@
 import { TrokkyCore, InvalidInputError, RateLimitError, createLogger, ROLE_PERMISSIONS } from '../../core/index.js'
 import { retryAfterHeader } from '../auth/too-many-requests.js'
 import type { Permission, UserSession } from '../../types/auth.js'
+import type { AuditContext } from '../../core/types/index.js'
 import type { HttpRequest, HttpResponse, HttpMethod, ApiResponse, RouteDefinition, RouteHandler } from '../types.js'
 import type { RouteHandlerConfig } from './types.js'
 
@@ -108,6 +109,10 @@ export abstract class BaseRoutes {
         } else {
           errorMessage = error.message
         }
+      } else if (error.name === 'ConflictError') {
+        statusCode = 409
+        errorCode = 'CONFLICT'
+        errorMessage = error.message
       } else if (error.name === 'RateLimitError') {
         statusCode = 429
         errorCode = 'RATE_LIMIT_EXCEEDED'
@@ -459,6 +464,23 @@ export abstract class BaseRoutes {
         permissions: session.permissions
       }
     })
+  }
+
+  /** Who is acting, for the history */
+  protected auditContext(
+    request: HttpRequest,
+    user: Awaited<ReturnType<BaseRoutes['getCurrentUser']>>
+  ): AuditContext | undefined {
+    if (!user) return undefined
+    return {
+      userId: user.id,
+      // As stored since the first version, whatever AuditActorType says
+      userType: 'USER' as AuditContext['userType'],
+      ...this.viaApplication(user),
+      username: user.username,
+      ipAddress: request.headers['x-forwarded-for'] as string || request.headers['x-real-ip'] as string,
+      userAgent: request.headers['user-agent'] as string
+    }
   }
 
   protected async getCurrentUser(request: HttpRequest): Promise<any> {

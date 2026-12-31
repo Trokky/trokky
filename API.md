@@ -30,6 +30,11 @@ All responses use the standard format:
 | PUT | `/collections/:collection/:id` | Update document |
 | DELETE | `/collections/:collection/:id` | Delete document |
 | POST | `/collections/:collection/:id/restore` | Bring a document back to a version in its history |
+| GET | `/pending` | List published documents with changes waiting to be applied |
+| GET | `/collections/:collection/:id/pending` | Get the changes waiting on a document |
+| PUT | `/collections/:collection/:id/pending` | Save changes to apply later |
+| DELETE | `/collections/:collection/:id/pending` | Discard them |
+| POST | `/collections/:collection/:id/pending/apply` | Apply them to the published document |
 
 ## Search
 

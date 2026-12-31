@@ -51,6 +51,8 @@ interface DocumentHistoryPanelProps {
   revision?: number;
   canRestore?: boolean;
   hasUnsavedChanges?: boolean;
+  /** A restored version waits to be applied, as any change to this document */
+  savesWait?: boolean;
   onRestored?: () => Promise<void>;
 }
 
@@ -71,6 +73,7 @@ export function DocumentHistoryPanel({
   revision,
   canRestore = false,
   hasUnsavedChanges = false,
+  savesWait = false,
   onRestored
 }: DocumentHistoryPanelProps) {
   const { t } = useT('studio');
@@ -181,7 +184,7 @@ export function DocumentHistoryPanel({
   const restore = async (auditId: string, version: 'after' | 'before', dryRun: boolean) => {
     setRestoring(true);
     try {
-      const response = await apiClient.post<Pick<PendingRestore, 'before' | 'after'>>(
+      const response = await apiClient.post<Pick<PendingRestore, 'before' | 'after'> & { pending?: unknown }>(
         `/collections/${collection}/${documentId}/restore`,
         { auditId, version, dryRun }
       );
@@ -191,7 +194,7 @@ export function DocumentHistoryPanel({
         return;
       }
       setPending(null);
-      showToast?.(t('documentHistory.restored'), 'success');
+      showToast?.(response.data.pending ? t('pendingChanges.saved') : t('documentHistory.restored'), 'success');
       await onRestored?.();
     } catch (err) {
       logger.error('Failed to restore a version', err);
@@ -292,7 +295,7 @@ export function DocumentHistoryPanel({
           onClose={() => setPending(null)}
           size="lg"
           title={t('documentHistory.restoreTitle')}
-          description={t('documentHistory.restoreDescription')}
+          description={savesWait ? t('documentHistory.restoreDescriptionWaits') : t('documentHistory.restoreDescription')}
         >
           <Dialog.Body>
             {hasUnsavedChanges && (

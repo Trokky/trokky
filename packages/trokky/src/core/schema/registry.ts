@@ -1,11 +1,12 @@
 import { ContentSchema, ContentSchemaSchema, TrokkyConfig } from '../types/index.js'
 import { isSingletonSchema } from './singleton.js'
 import { createLogger } from '../utils/logger.js'
+import { PENDING_COLLECTION } from '../services/pending-changes-service.js'
 
 const logger = createLogger('core', 'SchemaRegistry')
 
 /** Top-level schema keys the server keeps. Anything else is dropped when the schema is parsed. */
-const SCHEMA_KEYS = ['name', 'type', 'title', 'description', 'singleton', 'fields']
+const SCHEMA_KEYS = ['name', 'type', 'title', 'description', 'singleton', 'pendingChanges', 'fields']
 
 /** Near misses worth naming outright, beyond what spelling distance finds. */
 const SCHEMA_KEY_HINTS: Record<string, string> = {
@@ -47,6 +48,9 @@ export class SchemaRegistry {
   }
 
   private validateAndRegisterSchema(schema: ContentSchema): void {
+    if (schema.name === PENDING_COLLECTION) {
+      throw new Error(`Invalid schema "${schema.name}": Trokky keeps pending changes under this name`)
+    }
     const problems = findSchemaProblems(schema, this.config?.customFieldTypes ?? [])
     this.problems.set(schema.name, problems)
     if (problems.length > 0) {

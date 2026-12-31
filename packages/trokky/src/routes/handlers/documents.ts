@@ -2,9 +2,9 @@
  * DocumentRoutes - Collection and document route handlers
  */
 
-import { SecurityValidator, InvalidInputError, ValidationError, expandDocumentReferences, parseExpandParam } from '../../core/index.js'
+import { SecurityValidator, InvalidInputError, expandDocumentReferences, parseExpandParam } from '../../core/index.js'
 import type { HttpRequest, HttpResponse, RouteDefinition, CreateDocumentRequest, UpdateDocumentRequest } from '../types.js'
-import type { AuditContext, ContentSchema } from '../../core/types/index.js'
+import type { ContentSchema } from '../../core/types/index.js'
 import { processSlugFields } from '../slug-processor.js'
 import { isSingletonSchema, collectStructureSingletons } from '../../core/schema/singleton.js'
 import { BaseRoutes } from './base.js'
@@ -27,7 +27,7 @@ function declaredFieldNames(schema?: ContentSchema | null): Set<string> {
  * declare its own. Those are editor content, not storage-managed metadata, and
  * dropping them here silently discarded every thumbnail set through the API.
  */
-function stripSystemFields<T extends Record<string, unknown>>(data: T, schema?: ContentSchema | null): T {
+export function stripSystemFields<T extends Record<string, unknown>>(data: T, schema?: ContentSchema | null): T {
   const declared = declaredFieldNames(schema)
   const result: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(data)) {
@@ -298,7 +298,9 @@ export class DocumentRoutes extends BaseRoutes {
       // overwrites that document, changing its status either way.
       const existingStatus = id ? (await this.core.getDocument(collection, id))?._status : undefined
       const newStatus = cleanData._status ?? 'draft'
-      if ((newStatus === 'published') !== (existingStatus === 'published')) {
+      // Where changes wait to be applied, replacing published content is publishing as well.
+      const replacesPublished = existingStatus === 'published' && this.core.pendingChanges.isEnabled(collection)
+      if (replacesPublished || (newStatus === 'published') !== (existingStatus === 'published')) {
         await this.validateSchemaAccess(request, collection, 'publish')
       }
 
@@ -419,7 +421,10 @@ export class DocumentRoutes extends BaseRoutes {
       const isPublishing = newStatus === 'published' && currentStatus !== 'published'
       const isUnpublishing = newStatus !== 'published' && currentStatus === 'published' && newStatus !== undefined
 
-      if (isPublishing || isUnpublishing) {
+      // Where changes wait to be applied, a direct change to published content skips that wait
+      const changesPublished = currentStatus === 'published' && this.core.pendingChanges.isEnabled(collection)
+
+      if (isPublishing || isUnpublishing || changesPublished) {
         await this.validateSchemaAccess(request, collection, 'publish')
       }
 
@@ -456,23 +461,6 @@ export class DocumentRoutes extends BaseRoutes {
     }
   }
 
-  /** Who is acting, for the history */
-  private auditContext(
-    request: HttpRequest,
-    user: Awaited<ReturnType<DocumentRoutes['getCurrentUser']>>
-  ): AuditContext | undefined {
-    if (!user) return undefined
-    return {
-      userId: user.id,
-      // As stored since the first version, whatever AuditActorType says
-      userType: 'USER' as AuditContext['userType'],
-      ...this.viaApplication(user),
-      username: user.username,
-      ipAddress: request.headers['x-forwarded-for'] as string || request.headers['x-real-ip'] as string,
-      userAgent: request.headers['user-agent'] as string
-    }
-  }
-
   /**
    * Bring a document back to a version in its history, as a new save: history is never rewritten.
    * With `dryRun`, nothing is saved and the answer shows the content before and after.
@@ -505,15 +493,23 @@ export class DocumentRoutes extends BaseRoutes {
 
       const data = await this.core.getVersionToRestore(collection, id, auditId, version)
       const processedData = await processSlugFields(this.core, collection, data, id)
+      // On a published document of such a collection, the version waits to be applied too
+      const waits = this.core.pendingChanges.isEnabled(collection) &&
+        (await this.core.getDocument(collection, id))?._status === 'published'
       if (dryRun) {
         // Refused here rather than once the person has confirmed
-        const validation = this.core.validateDocument(collection, processedData)
-        if (!validation.valid) throw new ValidationError('Document validation failed', validation.errors)
-        const { id: _, ...before } = stripSystemFields(
-          (await this.core.getDocument(collection, id)) as unknown as Record<string, unknown>,
+        this.core.assertValidDocument(collection, processedData)
+        const pending = waits ? await this.core.pendingChanges.get(collection, id) : null
+        const { id: _, _status, ...before } = stripSystemFields(
+          pending?.data ?? (await this.core.getDocument(collection, id)) as unknown as Record<string, unknown>,
           this.core.getSchema(collection)
         )
-        return this.successResponse({ before, after: processedData })
+        const { _status: __, ...after } = processedData
+        return this.successResponse({ before, after })
+      }
+
+      if (waits) {
+        return this.successResponse({ pending: await this.core.pendingChanges.save(collection, id, async () => processedData, auditContext) })
       }
 
       const document = await this.core.saveDocument(collection, { ...processedData, id }, auditContext, { restoredFrom: auditId })

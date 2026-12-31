@@ -45,7 +45,7 @@ function declaredFieldNames(schema?: ContentSchema | null): Set<string> {
  * (the registry injects `_thumbnail` for autoThumbnail). Those hold editor
  * content; only undeclared underscore keys are storage-managed metadata.
  */
-function stripSystemFields(data: Record<string, unknown>, schema?: ContentSchema | null): Record<string, unknown> {
+export function stripSystemFields(data: Record<string, unknown>, schema?: ContentSchema | null): Record<string, unknown> {
   const declared = declaredFieldNames(schema)
   const result: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(data)) {
@@ -65,6 +65,8 @@ export interface SaveDocumentOptions {
   allowMissingRequired?: boolean
   /** The history entry this content comes from: the save is recorded as a restore of it */
   restoredFrom?: string
+  /** This content waited to be applied: the save is recorded as a publication of it */
+  appliedFrom?: { preparedBy?: string }
 }
 
 /** The state of a document after the change a history entry records, or just before it */
@@ -168,6 +170,14 @@ export class DocumentService {
     return document as (Document & T) | null
   }
 
+  /** Throws a ValidationError naming the fields the collection's schema does not accept */
+  public assertValid(collection: string, data: unknown, { allowMissingRequired }: SaveDocumentOptions = {}): void {
+    const validation = this.deps.validateDocument(collection, data, { allowMissingRequired })
+    if (!validation.valid) {
+      throw new ValidationError('Document validation failed', validation.errors)
+    }
+  }
+
   public async saveDocument<T extends Record<string, unknown> = Record<string, unknown>>(
     collection: string,
     data: DocumentData & T & { id?: string },
@@ -191,13 +201,7 @@ export class DocumentService {
       throw new SchemaNotFoundError(collection)
     }
 
-    // Validate document against schema
-    const validation = this.deps.validateDocument(collection, data, {
-      allowMissingRequired: options.allowMissingRequired,
-    })
-    if (!validation.valid) {
-      throw new ValidationError('Document validation failed', validation.errors)
-    }
+    this.assertValid(collection, data, options)
 
     // Generate ID if not provided
     const id = data.id || this.deps.idGenerator.generate({ prefix: collection })
@@ -216,7 +220,7 @@ export class DocumentService {
       await this.createAuditLog(
         id,
         collection,
-        options.restoredFrom ? 'RESTORE' : 'UPDATE',
+        options.restoredFrom ? 'RESTORE' : options.appliedFrom ? 'PUBLISH' : 'UPDATE',
         auditContext,
         {
           before: existingDocument as unknown as Record<string, unknown>,
@@ -224,7 +228,7 @@ export class DocumentService {
           fields: changes
         },
         savedDocument._revision,
-        options.restoredFrom ? { restoredFrom: options.restoredFrom } : undefined
+        options.restoredFrom ? { restoredFrom: options.restoredFrom } : options.appliedFrom
       )
     } else {
       // Document was created

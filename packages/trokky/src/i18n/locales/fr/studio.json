@@ -808,6 +808,7 @@
     "restoreError": "Cette version n'a pas pu être restaurée",
     "restoreTitle": "Restaurer cette version ?",
     "restoreDescription": "Le document reprend le contenu ci-dessous et est enregistré aussitôt. Son statut ne change pas, et la version actuelle reste dans l'historique.",
+    "restoreDescriptionWaits": "Le document reprend le contenu ci-dessous, en attente d'application. Le site ne change pas d'ici là. Cela remplace les modifications déjà en attente.",
     "restoreUnsaved": "Vous avez des modifications non enregistrées. Elles seront perdues.",
     "restoreConfirm": "Restaurer"
   },
@@ -818,6 +819,33 @@
     "hideSystemFields": "Masquer les champs système",
     "before": "Avant :",
     "after": "Après :"
+  },
+  "pendingChanges": {
+    "save": "Enregistrer pour vérification",
+    "conflict": "Quelque chose a changé depuis que vous avez ouvert cette page. Vérifiez à nouveau les modifications.",
+    "saveConflictTitle": "Une autre personne a enregistré des modifications",
+    "saveConflict": "D'autres modifications de ce document ont été enregistrées depuis que vous l'avez ouvert. Si vous continuez, les vôtres les remplacent. Pour garder les deux, annulez, copiez votre texte et rechargez la page.",
+    "saveConflictReplace": "Remplacer par les miennes",
+    "unpublishConflict": "Ce document a des modifications en attente. Appliquez-les ou abandonnez-les avant de le dépublier.",
+    "title": "Modifications en attente.",
+    "explanation": "Le site affiche toujours la version publiée.",
+    "explanationBy": "Le site affiche toujours la version publiée. Dernier enregistrement par {{name}}.",
+    "saveFirst": "Enregistrez d'abord vos modifications",
+    "review": "Vérifier et appliquer",
+    "view": "Voir les modifications",
+    "dialogTitle": "Modifications en attente",
+    "dialogApply": "« Avant » est ce que le site affiche maintenant. « Après » est ce qu'il affichera une fois les modifications appliquées.",
+    "dialogWait": "« Avant » est ce que le site affiche maintenant. Une personne autorisée à publier doit appliquer ces modifications.",
+    "publishedChanged": "La version publiée a changé depuis le début de ces modifications. Les appliquer la remplace par ce qui figure sous « Après ».",
+    "apply": "Appliquer les modifications",
+    "applyAnyway": "Appliquer quand même",
+    "applied": "Modifications appliquées. Elles sont sur le site.",
+    "discard": "Abandonner les modifications",
+    "discarded": "Modifications abandonnées",
+    "saved": "Enregistré. Le site l'affichera une fois les modifications appliquées.",
+    "error": "L'opération a échoué",
+    "loadError": "Les modifications en attente de ce document n'ont pas pu être chargées",
+    "listTitle": "En attente d'application"
   },
   "auditEntry": {
     "created": "Créé",
@@ -838,6 +866,7 @@
     "ipAddress": "Adresse IP :",
     "userAgent": "Agent utilisateur :",
     "restoreVersion": "Restaurer cette version",
+    "preparedBy": "préparé par {{name}}",
     "restoreBefore": "Restaurer la version d'avant cette modification"
   },
   "appTokens": {

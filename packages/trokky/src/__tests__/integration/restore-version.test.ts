@@ -2,64 +2,18 @@
  * Bringing a document back to a version in its history, through the real routes and engine, on
  * each storage that keeps a history. Postgres is skipped when no server answers.
  */
-import { randomBytes } from 'crypto'
-import fs from 'fs-extra'
-import os from 'os'
-import path from 'path'
-import { Pool } from 'pg'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { FilesystemDataAdapter } from '../../adapters/filesystem-data/filesystem-data-adapter.js'
-import { PostgresDataAdapter } from '../../adapters/postgres-data/postgres-data-adapter.js'
 import { WebCryptoAdapter } from '../../core/crypto/webcrypto-adapter.js'
-import { TrokkyCore, type AuditLog, type ContentSchema, type DataStorageAdapter } from '../../core/index.js'
+import { TrokkyCore, type AuditLog, type ContentSchema } from '../../core/index.js'
 import { TrokkyRoutes } from '../../routes/index.js'
 import type { HttpResponse } from '../../types/http.js'
+import { storagesWithHistory, type TestStorage } from '../helpers/storages.js'
 import { MemoryMediaAdapter, TEST_JWT_SECRET, createMockRequest, executeRoute } from '../helpers/test-helpers.js'
 
-const PG_URL = process.env.TROKKY_TEST_POSTGRES_URL ?? 'postgres://trokky:trokky@localhost:5434/postgres'
 const PASSWORD = 'Correct-horse-9-battery'
 
 type Fields = Record<string, Record<string, unknown>>
 type Saved = Record<string, unknown>
-interface Storage { adapter: DataStorageAdapter; dispose: () => Promise<void> }
-
-async function filesystem(): Promise<Storage> {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'trokky-restore-'))
-  const dir = (name: string): string => path.join(root, name)
-  return {
-    adapter: new FilesystemDataAdapter({
-      contentDir: dir('content'), usersDir: dir('users'), tokensDir: dir('tokens'), webhooksDir: dir('webhooks'),
-      settingsDir: dir('settings'), auditLogsDir: dir('audit-logs'), authFlowStateDir: dir('auth-flow-state'), silent: true,
-    }),
-    dispose: () => fs.remove(root),
-  }
-}
-
-async function postgres(): Promise<Storage> {
-  const tablePrefix = `res_${randomBytes(4).toString('hex')}_`
-  const adapter = new PostgresDataAdapter({ connection: PG_URL, tablePrefix, autoMigrate: true })
-  await adapter.listUsers()
-  return {
-    adapter,
-    dispose: async () => {
-      await adapter.close?.()
-      const pool = new Pool({ connectionString: PG_URL })
-      const { rows } = await pool.query('SELECT tablename FROM pg_tables WHERE tablename LIKE $1', [`${tablePrefix}%`])
-      for (const { tablename } of rows) await pool.query(`DROP TABLE "${tablename}" CASCADE`)
-      await pool.end()
-    },
-  }
-}
-
-const postgresAnswers = async (): Promise<boolean> => {
-  const pool = new Pool({ connectionString: PG_URL, connectionTimeoutMillis: 2000 })
-  return pool.query('SELECT 1').then(() => true, () => false).finally(() => pool.end().catch(() => undefined))
-}
-
-const storages: Array<[string, () => Promise<Storage>]> = [
-  ['filesystem', filesystem],
-  ...((await postgresAnswers()) ? [['Postgres', postgres] as [string, () => Promise<Storage>]] : []),
-]
 
 const FIELDS: Fields = {
   title: { type: 'string', required: true },
@@ -68,8 +22,8 @@ const FIELDS: Fields = {
   publishedAt: { type: 'date' },
 }
 
-describe.each(storages)('restoring a version on %s', (_name, openStorage) => {
-  let storage: Storage
+describe.each(storagesWithHistory)('restoring a version on %s', (_name, openStorage) => {
+  let storage: TestStorage
   let core: TrokkyCore
   let routes: TrokkyRoutes
   let admin: string
@@ -154,7 +108,7 @@ describe.each(storages)('restoring a version on %s', (_name, openStorage) => {
     const entries = await history()
     const response = await restore({ auditId: entries[1].id, dryRun: true })
     expect(data<{ before: Saved; after: Saved }>(response)).toEqual({
-      before: { title: 'Two', slug: 'one', _status: 'draft' }, after: { title: 'One', slug: 'one', _status: 'draft' },
+      before: { title: 'Two', slug: 'one' }, after: { title: 'One', slug: 'one' },
     })
     expect((await stored()).title).toBe('Two')
     expect(await history()).toHaveLength(2)

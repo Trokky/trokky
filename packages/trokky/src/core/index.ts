@@ -10,6 +10,12 @@ export { PasskeyService, type PasskeyServiceDependencies } from './services/pass
 export { UserService, type UserServiceDependencies } from './services/user-service.js'
 export { TokenService, type TokenServiceDependencies } from './services/token-service.js'
 export { DocumentService, type DocumentServiceDependencies } from './services/document-service.js'
+export {
+  PendingChangesService,
+  type PendingChanges,
+  type ApplyOptions,
+  type PendingChangesServiceDependencies
+} from './services/pending-changes-service.js'
 export { MediaService, type MediaServiceDependencies } from './services/media-service.js'
 export { CaptchaService, type CaptchaServiceDependencies } from './services/captcha-service.js'
 export { OAuth2ServerService, type OAuth2ServerServiceDependencies } from './services/oauth2-server-service.js'
@@ -182,6 +188,7 @@ export {
   SchemaNotFoundError,
   DocumentNotFoundError,
   InvalidInputError,
+  ConflictError,
   RateLimitError,
   type ValidationErrorDetail
 } from './errors/index.js'
