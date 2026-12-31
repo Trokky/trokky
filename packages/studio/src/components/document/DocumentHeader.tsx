@@ -29,6 +29,7 @@ export function DocumentHeader() {
     hasValidationErrors,
     isReadOnly,
     hasPublishPermission,
+    savesWait,
     saving,
     onStateChange,
     onModeChange,
@@ -207,7 +208,7 @@ export function DocumentHeader() {
                 title={isReadOnly ? t('documentEditor.readOnlyMode') : undefined}
               >
                 <CloudArrowUpIcon className="h-4 w-4 mr-1.5" />
-                {isReadOnly ? t('documentEditor.readOnly') : (isNewDocument ? t('common.create') : t('common.save'))}
+                {isReadOnly ? t('documentEditor.readOnly') : isNewDocument ? t('common.create') : savesWait ? t('pendingChanges.save') : t('common.save')}
               </Button>
             </div>
           </div>

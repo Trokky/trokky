@@ -18,9 +18,11 @@ interface ChangesDiffProps {
   operation: string;
   /** The two sides hold content and nothing else: a field starting with `_` is content too */
   contentOnly?: boolean;
+  /** Show everything that differs, however long: someone decides on it */
+  complete?: boolean;
 }
 
-export function ChangesDiff({ before, after, operation, contentOnly = false }: ChangesDiffProps) {
+export function ChangesDiff({ before, after, operation, contentOnly = false, complete = false }: ChangesDiffProps) {
   const { t } = useT('studio');
   const [showSystemFields, setShowSystemFields] = useState(false);
 
@@ -110,7 +112,7 @@ export function ChangesDiff({ before, after, operation, contentOnly = false }: C
   // Simple deep equality check
   const isEqual = (a: unknown, b: unknown): boolean => {
     if (a === b) return true;
-    if (a == null || b == null) return false;
+    if (a == null || b == null) return a == null && b == null;
     if (typeof a !== typeof b) return false;
     
     if (typeof a === 'object') {
@@ -122,6 +124,41 @@ export function ChangesDiff({ before, after, operation, contentOnly = false }: C
     }
     
     return false;
+  };
+
+  // Rich text closes its tags. `a <b and c> d` is text.
+  const parse = (value: unknown): Document | null => {
+    if (typeof value !== 'string' || !/<\/[a-z]|<(br|hr|img)\b/i.test(value)) return null;
+    // A space where a paragraph ends, or its last word joins the next one
+    const spaced = value.replace(/<(?=\/(?:p|h[1-6]|li|blockquote|td|th|div)>|br)/gi, ' <');
+    const html = new DOMParser().parseFromString(spaced, 'text/html');
+    // `Jean <jean@example.com>` is text
+    return Array.from(html.querySelectorAll('*')).some(element => element instanceof HTMLUnknownElement) ? null : html;
+  };
+
+  // Links, images, scripts: what a tag does beyond the look of its words
+  const PLAIN = /^(html|head|body|p|h[1-6]|ul|ol|li|blockquote|br|hr|strong|em|b|i|u|s|span|div|code|pre|table|thead|tbody|tr|td|th)$/;
+  const tagsOf = (html: Document): string[] =>
+    Array.from(html.querySelectorAll('*'))
+      .filter(element => element.attributes.length > 0 || !PLAIN.test(element.localName))
+      .map(element => (element.localName === 'a' ? element : element.cloneNode(false) as Element).outerHTML);
+
+  // Rich text is stored as HTML. Its words are what people compare, with the tags that matter when
+  // those differ. Unless only the look differs: then the markup is all there is to show.
+  const readable = (before: unknown, after: unknown): [unknown, unknown] => {
+    // Text on one side and something else on the other: shown as stored
+    if ([before, after].some(value => value != null && typeof value !== 'string')) return [before, after];
+    const sides = [before, after].map(value => {
+      const html = parse(value);
+      return {
+        words: html ? (html.documentElement.textContent ?? '').replace(/\s+/g, ' ').trim() : value,
+        tags: html ? tagsOf(html) : [],
+      };
+    });
+    const [a, b] = sides;
+    if (a.words === b.words) return [before, after];
+    if (a.tags.join() === b.tags.join()) return [a.words, b.words];
+    return [a, b].map(({ words, tags }) => [words ?? '', ...tags].join('\n')) as [string, string];
   };
 
   const toText = (value: unknown): string => {
@@ -136,10 +173,18 @@ export function ChangesDiff({ before, after, operation, contentOnly = false }: C
   // Long values are cut, from where the two begin to differ: a change further down would
   // otherwise show as twice the same words
   const excerpts = (before: unknown, after: unknown): string[] => {
+    [before, after] = readable(before, after);
     const texts = [toText(before), toText(after)];
     let start = 0;
     while (start < texts[0].length && texts[0][start] === texts[1][start]) start++;
     start = Math.max(0, start - 30);
+    if (complete) {
+      let end = 0;
+      const shortest = Math.min(...texts.map(text => text.length)) - start;
+      while (end < shortest && texts[0].at(-1 - end) === texts[1].at(-1 - end)) end++;
+      end = Math.max(0, end - 30);
+      return texts.map(text => `${start > 0 ? '...' : ''}${text.slice(start, text.length - end)}${end > 0 ? '...' : ''}`);
+    }
     return [before, after].map((value, side) => {
       const text = texts[side];
       const max = typeof value === 'object' ? 200 : 100;
@@ -230,7 +275,7 @@ export function ChangesDiff({ before, after, operation, contentOnly = false }: C
                       <div className="text-xs text-red-600 dark:text-red-400 font-medium">
                         - {t('changesDiff.before')}
                       </div>
-                      <div className="text-xs text-gray-600 dark:text-gray-400 bg-red-100 dark:bg-red-900/30 rounded px-2 py-1 mt-1 font-mono">
+                      <div className="text-xs text-gray-600 dark:text-gray-400 bg-red-100 dark:bg-red-900/30 rounded px-2 py-1 mt-1 font-mono whitespace-pre-wrap break-words max-h-60 overflow-y-auto">
                         {beforeText}
                       </div>
                     </div>
@@ -242,7 +287,7 @@ export function ChangesDiff({ before, after, operation, contentOnly = false }: C
                       <div className="text-xs text-green-600 dark:text-green-400 font-medium">
                         + {t('changesDiff.after')}
                       </div>
-                      <div className="text-xs text-gray-600 dark:text-gray-400 bg-green-100 dark:bg-green-900/30 rounded px-2 py-1 mt-1 font-mono">
+                      <div className="text-xs text-gray-600 dark:text-gray-400 bg-green-100 dark:bg-green-900/30 rounded px-2 py-1 mt-1 font-mono whitespace-pre-wrap break-words max-h-60 overflow-y-auto">
                         {afterText}
                       </div>
                     </div>

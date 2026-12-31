@@ -55,6 +55,14 @@ export class InvalidInputError extends TrokkyError {
   }
 }
 
+/** What the caller acts on changed in the meantime: they have to look again */
+export class ConflictError extends TrokkyError {
+  constructor(message: string) {
+    super(message, 'CONFLICT')
+    this.name = 'ConflictError'
+  }
+}
+
 export class RateLimitError extends TrokkyError {
   /** How long until a new attempt can pass */
   public readonly retryAfterMs?: number

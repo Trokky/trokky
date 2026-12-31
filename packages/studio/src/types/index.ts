@@ -98,6 +98,8 @@ export interface Schema {
   description?: string;
   type: 'document' | 'singleton';
   singleton?: boolean;
+  /** Changes to a published document wait until someone applies them */
+  pendingChanges?: boolean;
   icon?: string;
   fields: SchemaField[];
   preview?: {

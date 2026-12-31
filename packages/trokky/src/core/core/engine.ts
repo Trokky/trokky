@@ -89,6 +89,8 @@ import { PasskeyService } from '../services/passkey-service.js'
 import { UserService , type ClaimStatus, type ClaimInput } from '../services/user-service.js'
 import { TokenService } from '../services/token-service.js'
 import { DocumentService, type HistoryVersion, type SaveDocumentOptions } from '../services/document-service.js'
+import { ConflictError } from '../errors/index.js'
+import { PendingChangesService } from '../services/pending-changes-service.js'
 import { MediaService } from '../services/media-service.js'
 import { CaptchaService } from '../services/captcha-service.js'
 import { OAuth2ServerService, type OAuth2Grant } from '../services/oauth2-server-service.js'
@@ -220,6 +222,8 @@ export class TrokkyCore {
   private userService: UserService
   private tokenService: TokenService
   private documentService: DocumentService
+  /** Changes to published documents that wait to be applied */
+  public readonly pendingChanges: PendingChangesService
   private mediaService: MediaService
   private captchaService: CaptchaService
   private oauth2ServerService: OAuth2ServerService
@@ -481,6 +485,12 @@ export class TrokkyCore {
       eventBus: this.eventBus,
       eventsEnabled: this.eventsEnabled,
       validateDocument: (collection, data, options) => this.validator.validateDocument(collection, data, options)
+    })
+
+    this.pendingChanges = new PendingChangesService({
+      dataStorage: this.dataStorage,
+      schemas: this.schemas,
+      documents: this.documentService
     })
 
     this.mediaService = new MediaService({
@@ -823,7 +833,17 @@ export class TrokkyCore {
     auditContext?: AuditContext,
     options?: SaveDocumentOptions
   ): Promise<Document & T> {
-    return this.documentService.saveDocument<T>(collection, data, auditContext, options)
+    const save = (): Promise<Document & T> => this.documentService.saveDocument<T>(collection, data, auditContext, options)
+    const { id } = data
+    if (!id || !this.pendingChanges.isEnabled(collection)) return save()
+    return this.pendingChanges.oneAtATime(collection, id, async () => {
+      // A draft has no pending changes: they would be out of sight until it is published again
+      const status = (data as { _status?: string })._status
+      if (status !== undefined && status !== 'published' && (await this.pendingChanges.get(collection, id))) {
+        throw new ConflictError('This document has changes waiting. Apply or discard them before unpublishing it.')
+      }
+      return save()
+    })
   }
 
   public async listDocuments<T extends Record<string, unknown> = Record<string, unknown>>(
@@ -838,7 +858,12 @@ export class TrokkyCore {
   }
 
   public async deleteDocument(collection: string, id: string, auditContext?: AuditContext): Promise<void> {
-    return this.documentService.deleteDocument(collection, id, auditContext)
+    await this.pendingChanges.oneAtATime(collection, id, async () => {
+      await this.documentService.deleteDocument(collection, id, auditContext)
+      // Left behind, they would come back with a new document of the same id. Also when the option
+      // was turned off since: it can be turned on again.
+      await this.pendingChanges.discard(collection, id)
+    })
   }
 
   // ==========================================================================
@@ -919,6 +944,11 @@ export class TrokkyCore {
 
   public validateDocument(collection: string, data: unknown): ValidationResult {
     return this.validator.validateDocument(collection, data)
+  }
+
+  /** Throws a ValidationError naming the fields the collection's schema does not accept */
+  public assertValidDocument(collection: string, data: unknown): void {
+    this.documentService.assertValid(collection, data)
   }
 
   // Image processing operations

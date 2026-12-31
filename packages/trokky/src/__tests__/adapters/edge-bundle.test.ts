@@ -39,7 +39,7 @@ const ENTRY = `
  */
 const ALLOWED_EXTERNALS = new Set([
   'crypto', 'events', 'module', 'fs', 'path', 'child_process', 'os', 'util',
-  'stream', 'buffer', 'url', 'http', 'https', 'net', 'tls', 'zlib'
+  'async_hooks', 'stream', 'buffer', 'url', 'http', 'https', 'net', 'tls', 'zlib'
 ])
 
 async function bundleForWorkerd() {

@@ -7,12 +7,19 @@
 import { createContext, useContext, ReactNode } from 'react';
 import type { DocumentState } from './DocumentStates';
 import type { DocumentPath } from './documentStore.js';
+import type { PendingChanges } from './pendingChanges.js';
 
 export interface DocumentEditorContextType {
   // Document data
   schema: any | null;
   document: any | null;
   documentState: DocumentState;
+  /** Changes that wait to be applied: `document` shows them, the site does not */
+  pendingChanges: PendingChanges | null;
+  /** The document the site shows. Null until it is saved a first time. */
+  publishedDocument: any | null;
+  /** Whether a save waits to be applied instead of changing the site */
+  savesWait: boolean;
 
   // Editor state
   currentMode: 'form' | 'preview';

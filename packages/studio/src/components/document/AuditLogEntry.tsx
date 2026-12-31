@@ -206,6 +206,11 @@ export function AuditLogEntry({
                       {' '}{t('auditEntry.via', { name: viaName })}
                     </span>
                   )}
+                  {typeof auditLog.metadata?.preparedBy === 'string' && auditLog.metadata.preparedBy !== auditLog.actorUsername && (
+                    <span className="font-normal text-gray-500 dark:text-gray-400">
+                      {' '}{t('auditEntry.preparedBy', { name: auditLog.metadata.preparedBy })}
+                    </span>
+                  )}
                 </span>
                 {isLatest && (
                   <span className="inline-flex items-center px-1.5 py-0.5 rounded text-xs font-medium bg-blue-100 text-blue-700 dark:bg-blue-800 dark:text-blue-200">

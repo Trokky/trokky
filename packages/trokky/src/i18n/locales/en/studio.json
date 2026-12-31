@@ -1204,6 +1204,7 @@
     "restoreError": "This version could not be restored",
     "restoreTitle": "Restore this version?",
     "restoreDescription": "The document takes the content below and is saved at once. Its status does not change, and the current version stays in the history.",
+    "restoreDescriptionWaits": "The document takes the content below, as changes waiting to be applied. The site does not change until then. This replaces changes already waiting.",
     "restoreUnsaved": "You have changes that are not saved. They will be lost.",
     "restoreConfirm": "Restore"
   },
@@ -1214,6 +1215,33 @@
     "hideSystemFields": "Hide system fields",
     "before": "Before:",
     "after": "After:"
+  },
+  "pendingChanges": {
+    "save": "Save for review",
+    "conflict": "Something changed since you opened this. Look at the changes again.",
+    "saveConflictTitle": "Someone else saved changes",
+    "saveConflict": "Other changes to this document were saved since you opened it. If you go on, yours replace them. To keep both, cancel, copy your text, and reload the page.",
+    "saveConflictReplace": "Replace with mine",
+    "unpublishConflict": "This document has changes waiting. Apply or discard them before you unpublish it.",
+    "title": "Changes waiting.",
+    "explanation": "The site still shows the published version.",
+    "explanationBy": "The site still shows the published version. Last saved by {{name}}.",
+    "saveFirst": "Save your changes first",
+    "review": "Review and apply",
+    "view": "See the changes",
+    "dialogTitle": "Changes waiting to be applied",
+    "dialogApply": "Before is what the site shows now. After is what it will show once you apply.",
+    "dialogWait": "Before is what the site shows now. Someone who can publish has to apply these changes.",
+    "publishedChanged": "The published version was changed after these changes were started. Applying replaces it with what is under After.",
+    "apply": "Apply changes",
+    "applyAnyway": "Apply anyway",
+    "applied": "Changes applied. The site has them now.",
+    "discard": "Discard changes",
+    "discarded": "Changes discarded",
+    "saved": "Saved. The site shows it once the changes are applied.",
+    "error": "This did not work",
+    "loadError": "The changes waiting on this document could not be loaded",
+    "listTitle": "Waiting to be applied"
   },
   "auditEntry": {
     "created": "Created",
@@ -1234,6 +1262,7 @@
     "ipAddress": "IP Address:",
     "userAgent": "User Agent:",
     "restoreVersion": "Restore this version",
+    "preparedBy": "prepared by {{name}}",
     "restoreBefore": "Restore the version before this change"
   },
   "common": {

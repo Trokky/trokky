@@ -21,6 +21,8 @@ import { DocumentEditorProvider, useDocumentEditor } from './DocumentEditorConte
 import { DocumentStates, type DocumentState } from './DocumentStates';
 import { DocumentForm, evaluateConditional } from './DocumentForm';
 import { buildSavePayload, resolveFieldDefault } from './savePayload';
+import { PendingChangesBar } from './PendingChangesBar';
+import { withPendingChanges, type PendingChanges } from './pendingChanges.js';
 import { collectValidationErrors, useDocumentStore } from './documentStore.js';
 import { DocumentHeader } from './DocumentHeader';
 import { DocumentSidebar } from './DocumentSidebar';
@@ -135,6 +137,10 @@ export function DocumentEditor({
   
   // Document state management
   const [documentState, setDocumentState] = useState<DocumentState>('draft');
+  const [pendingChanges, setPendingChanges] = useState<PendingChanges | null>(null);
+  const [publishedDocument, setPublishedDocument] = useState<any>(null);
+  // Setting it back to draft is not a change that waits
+  const savesWait = schema?.pendingChanges === true && publishedDocument?._status === 'published' && documentState === 'published';
   const hasUnsavedChanges = store.isDirty;
   const [hasValidationErrors, setHasValidationErrors] = useState(false);
 
@@ -225,6 +231,9 @@ export function DocumentEditor({
       logger.debug('Loading editor data', { schemaName, documentId });
       setLoading(true);
       setError(null);
+      // Those of the document shown before: this one may be new, or have none
+      setPendingChanges(null);
+      setPublishedDocument(null);
       
       // Schemas change only when a developer redeploys, so the editor reads
       // them through the query cache: remounting to edit a sibling document, or
@@ -274,7 +283,23 @@ export function DocumentEditor({
         });
         
         if (docResponse.success && docResponse.data && docResponse.data.document) {
-          const actualDocument = docResponse.data.document;
+          const storedDocument = docResponse.data.document;
+          let pending: PendingChanges | null = null;
+          if (actualSchema.pendingChanges && storedDocument._status === 'published') {
+            const pendingResponse = await apiClient
+              .get<{ pending: PendingChanges | null }>(`/collections/${schemaName}/${documentId}/pending`)
+              .catch((err: unknown) => {
+                // Someone who cannot edit does not see them, and has the published content to read
+                if (err instanceof ApiClientError && err.status === 403) return { success: true, data: { pending: null } };
+                throw err;
+              });
+            // Opening the published content instead would overwrite what waits at the next save
+            if (!pendingResponse.success || !pendingResponse.data) throw new Error(t('pendingChanges.loadError'));
+            pending = pendingResponse.data.pending;
+          }
+          setPendingChanges(pending);
+          setPublishedDocument(storedDocument);
+          const actualDocument = withPendingChanges(storedDocument, pending);
           store.load(actualDocument);
           
           // Set document state based on document data
@@ -497,13 +522,34 @@ export function DocumentEditor({
       let response;
       if (isNewDocument) {
         response = await apiClient.createDocument(schemaName, cleanDocument);
+      } else if (savesWait) {
+        const url = `/collections/${schemaName}/${documentId}/pending`;
+        const startedFrom = { data: cleanDocument, revision: pendingChanges?.revision ?? null };
+        response = await apiClient.put<any>(url, startedFrom).catch(async (err: unknown) => {
+          if (!(err instanceof ApiClientError && err.code === 'CONFLICT')) throw err;
+          // Someone else saved changes meanwhile: theirs are not replaced without asking
+          const replace = await studioContext?.utils?.showConfirm?.(t('pendingChanges.saveConflict'), {
+            title: t('pendingChanges.saveConflictTitle'),
+            confirmText: t('pendingChanges.saveConflictReplace'),
+            cancelText: t('common.cancel'),
+            variant: 'danger',
+          });
+          return replace ? apiClient.put<any>(url, { data: cleanDocument }) : null;
+        });
+        if (!response) {
+          store.setStatus('idle');
+          return;
+        }
       } else {
         response = await apiClient.updateDocument(schemaName, documentId!, cleanDocument);
       }
 
       if (response.success && response.data) {
         // Extract the actual document from the response
-        const savedDoc = response.data.document || response.data;
+        const pending: PendingChanges | null = savesWait ? response.data.pending : null;
+        const savedDoc = savesWait ? withPendingChanges(publishedDocument, pending) : response.data.document || response.data;
+        setPendingChanges(pending);
+        if (!savesWait) setPublishedDocument(savedDoc);
         
         logger.info('Document saved successfully', { 
           schema: schemaName, 
@@ -514,11 +560,15 @@ export function DocumentEditor({
         
         store.markSaved(savedDoc);
 
+        // The site's version is no longer the one this editor compares with: read both again
+        const knownRevision = pendingChanges?.baseRevision ?? publishedDocument?._revision ?? 1;
+        if (savesWait && pending?.baseRevision !== knownRevision) await loadEditorData();
+
         // The cached copy of this document is now the pre-save one
         queryClient.invalidateQueries({ queryKey: DOCUMENT_QUERY_KEY(schemaName, documentId) });
 
         // Show success toast
-        showToast('Saved', 'success');
+        showToast(pending ? t('pendingChanges.saved') : 'Saved', 'success');
 
         // Call external save handler if provided
         onSave?.(savedDoc);
@@ -544,14 +594,15 @@ export function DocumentEditor({
       }
     } catch (err) {
       logger.error('Failed to save document', err);
-      const errorMessage = err instanceof ApiClientError ? err.message : 'Failed to save document';
+      const errorMessage = !(err instanceof ApiClientError) ? 'Failed to save document'
+        : err.code === 'CONFLICT' ? t('pendingChanges.unpublishConflict') : err.message;
       const details = err instanceof ApiClientError ? err.details : undefined;
       store.setStatus('error');
       showToast(formatSaveError(errorMessage, details), 'error');
     } finally {
       setSaving(false);
     }
-  }, [schema, isNewDocument, schemaName, documentId, documentState, onSave, navigate, hasWritePermission, showToast, store.getState, store.setErrors, store.setStatus, store.markSaved, validationOptions]);
+  }, [schema, isNewDocument, schemaName, documentId, documentState, savesWait, publishedDocument, pendingChanges, studioContext, t, onSave, navigate, hasWritePermission, showToast, store.getState, store.setErrors, store.setStatus, store.markSaved, validationOptions]);
 
   const handleCancel = useCallback(async () => {
     if (hasUnsavedChanges) {
@@ -584,6 +635,9 @@ export function DocumentEditor({
     schema,
     document,
     documentState,
+    pendingChanges,
+    publishedDocument,
+    savesWait,
     currentMode,
     isNewDocument,
     hasUnsavedChanges,
@@ -608,6 +662,9 @@ export function DocumentEditor({
     schema,
     document,
     documentState,
+    pendingChanges,
+    publishedDocument,
+    savesWait,
     currentMode,
     isNewDocument,
     hasUnsavedChanges,
@@ -664,6 +721,7 @@ export function DocumentEditor({
       <div className="h-full flex flex-col">
         {/* Document header with state management */}
         <DocumentHeader />
+        <PendingChangesBar />
 
         <div className="flex-1 flex overflow-hidden">
           {/* Main editing area */}
